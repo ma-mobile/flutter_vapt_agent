@@ -1,0 +1,349 @@
+{
+  "reportMeta": {
+    "reportType": "Flutter VAPT Consolidated Scan Report",
+    "generatedAt": "2026-12-02T17:37:16.789+05:30",
+    "projectRoot": "C:\\Users\\anjana.murugan\\StudioProjects\\PAL.NG.MobileApplication.IRT",
+    "requestedBy": "@MA-Sujesh-Thaliyanveedu"
+  },
+  "connection": {
+    "server": "Flutter VAPT MCP",
+    "status": "connected",
+    "verificationTool": "hello_vapt",
+    "verificationOutput": "Hello Copilot! Flutter VAPT MCP Server is connected successfully."
+  },
+  "toolExecutionSummary": {
+    "requestedTools": [
+      "hello_vapt",
+      "scan_dependencies",
+      "scan_secrets",
+      "scan_android_config",
+      "scan_ios_config",
+      "scan_secure_storage",
+      "scan_network_security",
+      "scan_crypto_patterns",
+      "generate_security_report"
+    ],
+    "scannerExecutionStatus": {
+      "scan_dependencies": "COMPLETED",
+      "scan_secrets": "COMPLETED",
+      "scan_android_config": "COMPLETED",
+      "scan_ios_config": "COMPLETED",
+      "scan_secure_storage": "COMPLETED",
+      "scan_network_security": "COMPLETED",
+      "scan_crypto_patterns": "COMPLETED",
+      "generate_security_report": "COMPLETED"
+    }
+  },
+  "scannerResults": {
+    "scan_dependencies": {
+      "scanType": "Flutter dependency vulnerability scan",
+      "status": "COMPLETED",
+      "projectPath": "C:\\Users\\anjana.murugan\\StudioProjects\\PAL.NG.MobileApplication.IRT",
+      "vulnerabilityDatabase": "OSV.dev",
+      "totalHostedDependenciesChecked": 238,
+      "vulnerablePackages": 0,
+      "totalVulnerabilities": 0,
+      "severitySummary": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      },
+      "findings": []
+    },
+    "scan_secrets": {
+      "scanType": "scan_secrets",
+      "status": "COMPLETED",
+      "totalFindings": 3,
+      "severitySummary": {
+        "CRITICAL": 0,
+        "HIGH": 3,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      },
+      "filesScanned": 649,
+      "findings": [
+        {
+          "id": "SECRET-1",
+          "title": "Potential hardcoded credential",
+          "severity": "HIGH",
+          "file": "lib\\config\\identity_server\\maersk_identity_dev_configuration.dart",
+          "line": 17,
+          "evidence": "[REDACTED]",
+          "recommendation": "Remove hardcoded credentials and use an appropriate secret-management approach.",
+          "confidence": "MEDIUM"
+        },
+        {
+          "id": "SECRET-2",
+          "title": "Potential hardcoded credential",
+          "severity": "HIGH",
+          "file": "lib\\core\\constants\\app_secure_storage_keys.dart",
+          "line": 4,
+          "evidence": "[REDACTED]",
+          "recommendation": "Remove hardcoded credentials and use an appropriate secret-management approach.",
+          "confidence": "MEDIUM"
+        },
+        {
+          "id": "SECRET-3",
+          "title": "Potential hardcoded password",
+          "severity": "HIGH",
+          "file": "lib\\core\\utils\\helper.dart",
+          "line": 173,
+          "evidence": "[REDACTED]",
+          "recommendation": "Remove hardcoded credentials and use an appropriate secret-management approach.",
+          "confidence": "MEDIUM"
+        }
+      ],
+      "limitations": [
+        "Regex-based detection may produce false positives.",
+        "This scanner cannot determine whether a detected credential is active.",
+        "Secret values are not included in the report."
+      ]
+    },
+    "scan_android_config": {
+      "scanType": "scan_android_config",
+      "status": "COMPLETED",
+      "totalFindings": 2,
+      "severitySummary": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 2,
+        "LOW": 0,
+        "UNKNOWN": 0
+      },
+      "filesScanned": 12,
+      "findings": [
+        {
+          "id": "ANDROID-1",
+          "title": "Exported Android component requires review",
+          "severity": "MEDIUM",
+          "file": "android\\app\\src\\main\\AndroidManifest.xml",
+          "line": 50,
+          "evidence": "android:exported=\"true\"",
+          "recommendation": "Review the component's intent filters, permissions and access controls. Exported components are not automatically vulnerabilities.",
+          "confidence": "MEDIUM"
+        },
+        {
+          "id": "ANDROID-2",
+          "title": "Exported Android component requires review",
+          "severity": "MEDIUM",
+          "file": "android\\app\\src\\main\\AndroidManifest.xml",
+          "line": 81,
+          "evidence": "android:exported=\"true\"",
+          "recommendation": "Review the component's intent filters, permissions and access controls. Exported components are not automatically vulnerabilities.",
+          "confidence": "MEDIUM"
+        }
+      ],
+      "limitations": [
+        "Only matching Android files are inspected.",
+        "Exported components require contextual review.",
+        "Release build variants and merged manifest behavior are not verified."
+      ]
+    },
+    "scan_ios_config": {
+      "scanType": "scan_ios_config",
+      "status": "COMPLETED",
+      "totalFindings": 0,
+      "severitySummary": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      },
+      "filesScanned": 6,
+      "findings": [],
+      "limitations": [
+        "Only XML-formatted plist files are inspected.",
+        "Binary plist files are not inspected.",
+        "The complete iOS security configuration is not verified."
+      ]
+    },
+    "scan_secure_storage": {
+      "scanType": "scan_secure_storage",
+      "status": "COMPLETED",
+      "totalFindings": 2,
+      "severitySummary": {
+        "CRITICAL": 0,
+        "HIGH": 1,
+        "MEDIUM": 1,
+        "LOW": 0,
+        "UNKNOWN": 0
+      },
+      "filesScanned": 602,
+      "findings": [
+        {
+          "id": "STORAGE-1",
+          "title": "Possible sensitive data in Hive storage",
+          "severity": "MEDIUM",
+          "file": "lib\\core\\utils\\helper.dart",
+          "line": 172,
+          "evidence": "[Potential sensitive storage operation]",
+          "recommendation": "Assess database encryption and encryption-key management.",
+          "confidence": "LOW"
+        },
+        {
+          "id": "STORAGE-2",
+          "title": "Possible sensitive data in local file",
+          "severity": "HIGH",
+          "file": "lib\\core\\utils\\helper.dart",
+          "line": 170,
+          "evidence": "[Potential sensitive storage operation]",
+          "recommendation": "Avoid storing sensitive credentials in ordinary local files.",
+          "confidence": "LOW"
+        }
+      ],
+      "limitations": [
+        "Static pattern matching cannot verify actual encryption.",
+        "Runtime storage and key protection are not tested.",
+        "Manual review is needed to confirm whether stored values are sensitive."
+      ]
+    },
+    "scan_network_security": {
+      "scanType": "scan_network_security",
+      "status": "COMPLETED",
+      "totalFindings": 1,
+      "severitySummary": {
+        "CRITICAL": 0,
+        "HIGH": 1,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      },
+      "filesScanned": 602,
+      "findings": [
+        {
+          "id": "NETWORK-1",
+          "title": "Insecure HTTP URL",
+          "severity": "HIGH",
+          "file": "tool\\setup_client.dart",
+          "line": 131,
+          "evidence": "[HTTP URL redacted]",
+          "recommendation": "Use HTTPS for production network communication.",
+          "confidence": "MEDIUM"
+        }
+      ],
+      "limitations": [
+        "Static URL checks cannot establish actual TLS behavior.",
+        "Certificate pinning effectiveness requires runtime testing.",
+        "HTTP URLs may be development or documentation references."
+      ]
+    },
+    "scan_crypto_patterns": {
+      "scanType": "scan_crypto_patterns",
+      "status": "COMPLETED",
+      "totalFindings": 0,
+      "severitySummary": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      },
+      "filesScanned": 602,
+      "findings": [],
+      "limitations": [
+        "Algorithm names alone do not establish insecure usage.",
+        "Review cryptographic context and implementation.",
+        "This scanner does not verify key generation or runtime cryptographic behavior."
+      ]
+    }
+  },
+  "consolidatedReportFromTool": {
+    "scanType": "Flutter VAPT consolidated report",
+    "status": "COMPLETED",
+    "totalFindings": 8,
+    "severitySummary": {
+      "CRITICAL": 0,
+      "HIGH": 5,
+      "MEDIUM": 3,
+      "LOW": 0,
+      "UNKNOWN": 0
+    },
+    "toolsExecuted": [
+      "scan_secrets",
+      "scan_android_config",
+      "scan_ios_config",
+      "scan_secure_storage",
+      "scan_network_security",
+      "scan_crypto_patterns"
+    ],
+    "invalidResultsProvided": 1
+  },
+  "summary": {
+    "totalFilesScanned": 2473,
+    "totalFilesScannedNote": "Sum of scanner-reported file counts across scans (may include overlap across scanners). Dependency scan is package-based and checked 238 hosted dependencies.",
+    "totalFindings": 8,
+    "severityCounts": {
+      "CRITICAL": 0,
+      "HIGH": 5,
+      "MEDIUM": 3,
+      "LOW": 0,
+      "UNKNOWN": 0
+    },
+    "findingsGroupedByScanner": {
+      "scan_dependencies": [],
+      "scan_secrets": [
+        "SECRET-1",
+        "SECRET-2",
+        "SECRET-3"
+      ],
+      "scan_android_config": [
+        "ANDROID-1",
+        "ANDROID-2"
+      ],
+      "scan_ios_config": [],
+      "scan_secure_storage": [
+        "STORAGE-1",
+        "STORAGE-2"
+      ],
+      "scan_network_security": [
+        "NETWORK-1"
+      ],
+      "scan_crypto_patterns": []
+    }
+  },
+  "falsePositivePossibilities": [
+    "Secret scanner findings may include non-sensitive constants due to regex-based matching.",
+    "Exported Android components are not vulnerabilities by default and require contextual authorization review.",
+    "Potential sensitive local storage findings require manual validation of actual data sensitivity and encryption state.",
+    "HTTP URL finding may refer to development/bootstrap context; production usage must be verified."
+  ],
+  "scannerLimitations": [
+    "Dependency scanner only maps known vulnerabilities from OSV and may miss newly disclosed or private ecosystem issues.",
+    "Static scanners cannot verify runtime protections such as effective TLS pinning, certificate validation behavior, and key handling at runtime.",
+    "No backend/API authorization testing was performed by these static scans.",
+    "No dynamic instrumentation or penetration simulation was executed."
+  ],
+  "checksNotPerformedOrCouldNotBeVerified": [
+    "Runtime verification of certificate pinning and trust-chain validation.",
+    "Backend-side authorization enforcement and token misuse abuse-path testing.",
+    "Dynamic validation of whether detected credentials are active or exploitable.",
+    "Device-level extraction and forensic validation of local storage encryption posture.",
+    "End-to-end production traffic validation in release build."
+  ],
+  "prioritizedRemediationPlan": [
+    {
+      "priority": "P0",
+      "action": "Remove hardcoded credentials/password-like values identified in SECRET-1/2/3; migrate to secure secret management and runtime injection."
+    },
+    {
+      "priority": "P1",
+      "action": "Eliminate insecure HTTP usage found in NETWORK-1 for any non-local/development target; enforce HTTPS-only transport policies."
+    },
+    {
+      "priority": "P1",
+      "action": "Review exported Android components (ANDROID-1/2) for least privilege, intent-filter exposure, and permission gating."
+    },
+    {
+      "priority": "P2",
+      "action": "Review sensitive local storage usage (STORAGE-1/2), confirm encryption-at-rest and key protection, and avoid plaintext sensitive artifacts."
+    },
+    {
+      "priority": "P3",
+      "action": "Add CI security gates to execute all scanners on every pull request and track regression trends."
+    }
+  ]
+}
