@@ -1,12 +1,20 @@
+
 {
   "name": "flutter-vapt-agent",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Flutter Mobile Application VAPT MCP Agent",
+  "main": "src/index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node src/index.js",
+    "test": "echo \"Tests not configured yet\""
   },
-  "keywords": [],
+  "keywords": [
+    "flutter",
+    "vapt",
+    "mobile-security",
+    "mcp",
+    "owasp-masvs"
+  ],
   "author": "",
   "license": "ISC",
   "type": "module",
