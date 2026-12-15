@@ -812,7 +812,7 @@ registerFileScanTool(
       recommendation: "Use a cryptographically secure random source for security-sensitive values."
     },
     {
-      regex: /AES\s*\/\s*ECB|AES\.ecb/gi,
+      regex: /AES\s*\/\s*ECB|AES\.ecb|AESMode\s*\.\s*ecb/gi,
       title: "Potential ECB encryption mode",
       severity: "HIGH",
       recommendation: "Use an appropriate authenticated encryption mode and safe key management."
