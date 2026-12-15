@@ -532,7 +532,7 @@ server.registerTool(
 registerFileScanTool(
   "scan_secrets",
   "Detect potential hardcoded API keys, passwords, tokens and private keys.",
-  [".dart", ".json", ".yaml", ".yml", ".xml", ".gradle", ".kts", ".properties", ".plist", ".swift", ".kt", ".java"],
+  [".dart", ".json", ".yaml", ".yml", ".xml", ".gradle", ".kts", ".properties", ".plist", ".swift", ".kt", ".java", ".jks", ".keystore", ".pem", ".p12", ".key"],
   files => {
     const checks = [
       {
@@ -555,6 +555,21 @@ registerFileScanTool(
       }
     ];
     const findings = [];
+    for (const file of files) {
+      if (/\.(?:jks|keystore|pem|p12|key)$/i.test(file.file)) {
+        findings.push(makeFinding({
+          id: `SECRET-${findings.length + 1}`,
+          title: "Potential private key or certificate bundled in project",
+          severity: "HIGH",
+          file: file.file,
+          line: 1,
+          evidence: "[Private key/certificate file name]",
+          recommendation: "Keep signing credentials and private certificates outside the app source and source control.",
+          masvsCategory: "CODE",
+          owaspControl: "MASVS-CODE"
+        }));
+      }
+    }
     for (const file of files) {
       for (const check of checks) {
         for (const match of (file.raw ?? file.content).matchAll(check.regex)) {
@@ -606,6 +621,18 @@ registerFileScanTool(
         recommendation: "Validate any data read from external storage and never load executable code from it. Prefer scoped storage or the system picker."
       },
       {
+        regex: /<uses-permission\b[^>]*android:name\s*=\s*["']android\.permission\.(?:READ_PHONE_STATE|SYSTEM_ALERT_WINDOW|RECORD_AUDIO|REQUEST_INSTALL_PACKAGES|ACCESS_BACKGROUND_LOCATION)["'][^>]*>/gi,
+        title: "Potentially sensitive Android permission requires justification",
+        severity: "LOW",
+        recommendation: "Remove unused dangerous permissions and document the business need for each retained permission."
+      },
+      {
+        regex: /(?:base-config|domain-config)\b[^>]*cleartextTrafficPermitted\s*=\s*["']true["']/gi,
+        title: "Android network security config permits cleartext traffic",
+        severity: "HIGH",
+        recommendation: "Disable cleartext traffic in production network security configuration."
+      },
+      {
         regex: /android:allowBackup\s*=\s*["']true["']/gi,
         title: "Android backup enabled",
         severity: "MEDIUM",
@@ -635,8 +662,8 @@ registerFileScanTool(
 // TOOL 5: IOS CONFIGURATION
 registerFileScanTool(
   "scan_ios_config",
-  "Inspect XML iOS Info.plist files for insecure ATS configuration.",
-  [".plist"],
+  "Inspect iOS Info.plist and Xcode project settings for insecure ATS and release configuration.",
+  [".plist", ".pbxproj"],
   files => {
     const iosFiles = files.filter(f => f.file.split(/[\\/]/).includes("ios"));
     return findingsFromChecks(iosFiles, [
@@ -651,6 +678,12 @@ registerFileScanTool(
         title: "iOS insecure HTTP exception",
         severity: "HIGH",
         recommendation: "Remove unnecessary insecure HTTP exceptions."
+      },
+      {
+        regex: /STRIP_INSTALLED_PRODUCT\s*=\s*NO|DEPLOYMENT_POSTPROCESSING\s*=\s*NO/gi,
+        title: "iOS release binary stripping may be disabled",
+        severity: "MEDIUM",
+        recommendation: "Verify release build settings strip symbols and do not package debug symbols."
       }
     ], "IOS", "NETWORK");
   },
@@ -682,6 +715,18 @@ registerFileScanTool(
       recommendation: "Assess database encryption and encryption-key management."
     },
     {
+      regex: /GetStorage[\s\S]{0,250}?(?:token|password|secret|auth)/gi,
+      title: "Possible sensitive data in GetStorage",
+      severity: "MEDIUM",
+      recommendation: "Do not store credentials in unencrypted key-value storage; use platform-backed secure storage."
+    },
+    {
+      regex: /getExternalStorageDirectory|Directory\.downloads|\/(?:sdcard|storage\/emulated\/0)\/(?:Download|Documents)/gi,
+      title: "Potential sensitive file stored in shared external storage",
+      severity: "MEDIUM",
+      recommendation: "Store sensitive files in the private application support directory and validate imported files."
+    },
+    {
       regex: /File\s*\([^)]*\)[\s\S]{0,200}?(?:token|password|secret)/gi,
       title: "Possible sensitive data in local file",
       severity: "HIGH",
@@ -689,6 +734,22 @@ registerFileScanTool(
     }
   ], "STORAGE", "STORAGE", "LOW"),
   ["Static patterns cannot verify actual encryption or runtime storage behavior."]
+);
+
+// TOOL 6B: SQL INJECTION
+registerFileScanTool(
+  "scan_sql_queries",
+  "Detect SQL statements built with Dart string interpolation instead of parameters.",
+  [".dart"],
+  files => findingsFromChecks(files, [
+    {
+      regex: /\b(?:rawQuery|rawInsert|rawUpdate|rawDelete|execute)\s*\(\s*(?:r)?["'][^"'`]*\$(?:\{?[A-Za-z_])/gi,
+      title: "Potential SQL injection through interpolated query",
+      severity: "HIGH",
+      recommendation: "Use parameterized queries with placeholders and bound arguments; validate dynamic identifiers separately."
+    }
+  ], "SQL", "CODE"),
+  ["Regex-based SQL detection is heuristic and may miss indirect query construction or identify non-SQL strings."]
 );
 
 // TOOL 7: NETWORK SECURITY
@@ -715,6 +776,12 @@ registerFileScanTool(
       title: "Certificate validation disabled",
       severity: "CRITICAL",
       recommendation: "Enable certificate validation."
+    },
+    {
+      regex: /login\.partner\.microsoftonline\.cn/gi,
+      title: "Microsoft authentication uses China-region authority",
+      severity: "MEDIUM",
+      recommendation: "Verify the Entra tenant authority and region; use the intended authority for this application."
     }
   ], "NETWORK", "NETWORK"),
   ["Static URL checks cannot establish actual TLS behavior; HTTP URLs may be development references."]
@@ -749,6 +816,26 @@ registerFileScanTool(
       title: "Potential ECB encryption mode",
       severity: "HIGH",
       recommendation: "Use an appropriate authenticated encryption mode and safe key management."
+    },
+    {
+      regex: /AES\s*\/\s*CBC|AES\.cbc|AESMode\s*\.\s*cbc|CBC[\s\S]{0,80}PKCS7|PKCS7[\s\S]{0,80}CBC/gi,
+      title: "Potential unauthenticated AES-CBC encryption",
+      severity: "MEDIUM",
+      recommendation: "Prefer AES-GCM or another authenticated encryption mode; if CBC is required, authenticate ciphertext with a strong MAC."
+    },
+    {
+      regex: /(?:\b(?:IV|iv|nonce)\s*[:=]\s*IV\.fromLength\s*\(\s*16\s*\)|\b(?:const|final)\s+(?:iv|nonce)\s*=\s*(?:\[[\d,\s]+\]|IV\s*\(\s*\[[\d,\s]+\]\)))/gi,
+      title: "Potential static encryption IV or nonce",
+      severity: "HIGH",
+      recommendation: "Generate a unique unpredictable IV/nonce for each encryption operation and never reuse it with the same key."
+    },
+    {
+      regex: /(?:Key\.fromUtf8|SecretKey)\s*\(\s*["'][^"']{16,}["']|(?:encryptionKey|secretKey|cryptoKey)\s*[:=]\s*["'][^"']{16,}["']/gi,
+      title: "Potential hardcoded cryptographic key",
+      severity: "CRITICAL",
+      evidence: "[REDACTED]",
+      skipIf: m => /example|placeholder|dummy|replace[_ -]?me|changeme/i.test(m),
+      recommendation: "Generate encryption keys securely and store them in platform-backed secure storage; never bundle literal keys."
     }
   ], "CRYPTO", "CRYPTO", "LOW"),
   ["Algorithm names alone do not establish insecure usage; review context and implementation."]
@@ -773,6 +860,12 @@ registerFileScanTool(
       severity: "MEDIUM",
       recommendation: "Avoid logging complete API responses, headers or request bodies.",
       masvsCategory: "PRIVACY"
+    },
+    {
+      regex: /\b(?:PrettyDioLogger|LogInterceptor)\s*\(/gi,
+      title: "Dio logging interceptor requires release and redaction review",
+      severity: "LOW",
+      recommendation: "Ensure Dio logging interceptors are disabled in release builds and redact authorization headers and sensitive payloads."
     }
   ], "LOG", "PRIVACY", "LOW"),
   ["Regex-based checks may miss multiline or dynamically constructed logging statements."]
@@ -818,6 +911,12 @@ registerFileScanTool(
           title: "Debuggable configuration enabled",
           severity: "HIGH",
           recommendation: "Ensure release variants are not debuggable."
+        },
+        {
+          regex: /\bminSdk(?:Version)?\s*(?:=|\s)\s*(?:1\d|2[0-3])\b/gi,
+          title: "Android minimum SDK is below the security baseline",
+          severity: "MEDIUM",
+          recommendation: "Review compatibility requirements and target API 24 or higher where supported."
         }
       ];
       findings.push(...findingsFromChecks([file], checks, "BUILD", "CODE"));
@@ -834,6 +933,18 @@ registerFileScanTool(
   [".dart", ".xml", ".kt", ".java"],
   files => findingsFromChecks(files, [
     {
+      regex: /(?:setAllowUniversalAccessFromFileURLs|allowUniversalAccessFromFileURLs)\s*\(?\s*true/gi,
+      title: "WebView universal file access enabled",
+      severity: "HIGH",
+      recommendation: "Disable universal access from file URLs and restrict local file access."
+    },
+    {
+      regex: /setWebContentsDebuggingEnabled\s*\(\s*true\s*\)/gi,
+      title: "WebView debugging enabled",
+      severity: "MEDIUM",
+      recommendation: "Disable WebView debugging in release builds."
+    },
+    {
       regex: /javaScriptMode\s*:\s*JavaScriptMode\.unrestricted/gi,
       title: "WebView JavaScript enabled",
       severity: "MEDIUM",
@@ -844,6 +955,12 @@ registerFileScanTool(
       title: "WebView file access enabled",
       severity: "HIGH",
       recommendation: "Disable unnecessary file access and restrict WebView navigation."
+    },
+    {
+      regex: /https?:\/\/[^"'`\s)]*[?&](?:access_token|refresh_token|token|password|authorization)=/gi,
+      title: "Potential sensitive credential in URL query",
+      severity: "HIGH",
+      recommendation: "Do not place credentials or tokens in URLs; use protected headers or request bodies."
     },
     {
       regex: /(?:getInitialLink|getInitialUri|onLink|onGenerateRoute)\s*\(/gi,
@@ -2134,6 +2251,114 @@ function drawPdfTable(doc, { headers, colWidths, rows }) {
   }
 }
 
+const PRE_RELEASE_CHECKLIST = [
+  ["Logging and configuration", "No sensitive logging in release.", "Partial"],
+  ["Logging and configuration", "No request/response body logging in release.", "Partial"],
+  ["Logging and configuration", "No secrets or private keys in source/assets.", "Partial"],
+  ["Logging and configuration", "No internal IP disclosure in release.", "Manual"],
+  ["Logging and configuration", "No debug endpoints or credentials.", "Partial"],
+  ["Logging and configuration", "Remote Config contains no secrets.", "Manual"],
+  ["Storage and cryptography", "Tokens stored in secure storage.", "Partial"],
+  ["Storage and cryptography", "Sensitive databases encrypted.", "Manual"],
+  ["Storage and cryptography", "No sensitive files in external storage.", "Partial"],
+  ["Storage and cryptography", "Temporary files cleaned.", "Manual"],
+  ["Storage and cryptography", "Logout clears user-specific sensitive data.", "Manual"],
+  ["Storage and cryptography", "No AES-ECB.", "Static indicators"],
+  ["Storage and cryptography", "No unauthenticated AES-CBC.", "Partial"],
+  ["Storage and cryptography", "No MD5/SHA-1 for security.", "Static indicators"],
+  ["Storage and cryptography", "No insecure Random().", "Static indicators"],
+  ["Storage and cryptography", "No static encryption IVs/nonces.", "Partial"],
+  ["Storage and cryptography", "Encryption key lifecycle reviewed.", "Manual"],
+  ["SQL and API", "Parameterized SQL queries only.", "Partial"],
+  ["SQL and API", "No SQL injection.", "Partial"],
+  ["SQL and API", "No IDOR/BOLA.", "Manual"],
+  ["SQL and API", "No authorization bypass.", "Manual"],
+  ["SQL and API", "No mass assignment.", "Manual"],
+  ["SQL and API", "No excessive data exposure.", "Manual"],
+  ["SQL and API", "API rate limiting reviewed.", "Manual"],
+  ["SQL and API", "API replay and duplicate submission tested.", "Manual"],
+  ["SQL and API", "Server-side validation verified.", "Manual"],
+  ["Network and WebView", "HTTPS enforced.", "Partial"],
+  ["Network and WebView", "Android cleartext disabled.", "Partial"],
+  ["Network and WebView", "iOS ATS configured.", "Partial"],
+  ["Network and WebView", "SSL pinning implemented where required.", "Partial"],
+  ["Network and WebView", "Backup pin and rotation plan documented.", "Manual"],
+  ["Network and WebView", "Invalid certificates rejected.", "Partial"],
+  ["Network and WebView", "No insecure WebView navigation.", "Partial"],
+  ["Network and WebView", "No unrestricted JavaScript bridges.", "Manual"],
+  ["Network and WebView", "No sensitive tokens in URLs.", "Static indicators"],
+  ["Android", "allowBackup=false and backup rules reviewed.", "Partial"],
+  ["Android", "No debuggable release components.", "Partial"],
+  ["Android", "Exported components and providers reviewed.", "Partial"],
+  ["Android", "FileProvider paths restricted.", "Manual"],
+  ["Android", "Minimal permissions.", "Partial"],
+  ["Android", "minSdk meets project security policy; targetSdk current.", "Partial"],
+  ["Android", "APK signing verified.", "Manual"],
+  ["Android", "Screenshot restrictions implemented where needed.", "Partial"],
+  ["Android", "Deep links and intent injection tested.", "Partial"],
+  ["iOS", "ATS configured.", "Partial"],
+  ["iOS", "Keychain accessibility reviewed.", "Manual"],
+  ["iOS", "Sensitive files excluded from iCloud.", "Manual"],
+  ["iOS", "Info.plist and entitlements reviewed.", "Partial"],
+  ["iOS", "Universal Links and custom URL schemes tested.", "Partial"],
+  ["iOS", "Debug symbols stripped.", "Partial"],
+  ["iOS", "Unnecessary frameworks reviewed.", "Manual"],
+  ["iOS", "Screenshot and app-switcher leakage tested.", "Partial"],
+  ["Authentication and runtime", "Authentication bypass and session expiration tested.", "Manual"],
+  ["Authentication and runtime", "Token invalidation and refresh handling tested.", "Manual"],
+  ["Authentication and runtime", "Biometric bypass tested.", "Manual"],
+  ["Authentication and runtime", "Root/jailbreak detection policy implemented.", "Partial"],
+  ["Authentication and runtime", "Runtime manipulation and Frida/Objection assessment performed.", "Manual"],
+  ["Authentication and runtime", "Server-side attestation enforced where applicable.", "Manual"],
+  ["Offline and business logic", "Offline database protection verified.", "Partial"],
+  ["Offline and business logic", "Cross-user data access and account switching tested.", "Manual"],
+  ["Offline and business logic", "Duplicate/out-of-order synchronization and replay tested.", "Manual"],
+  ["Offline and business logic", "Workflow authorization and unauthorized approval tested.", "Manual"],
+  ["Build and dependencies", "R8 and resource shrinking enabled.", "Partial"],
+  ["Build and dependencies", "Release obfuscation and split debug information configured.", "Partial"],
+  ["Build and dependencies", "iOS symbols stripped.", "Partial"],
+  ["Build and dependencies", "Dependency vulnerabilities and third-party SDKs reviewed.", "Partial"],
+  ["Build and dependencies", "MobSF scan completed.", "Manual"],
+  ["Build and dependencies", "Previous VAPT findings regression-tested.", "Manual"],
+  ["Build and dependencies", "No unresolved critical/high findings without approved risk acceptance.", "Partial"]
+];
+
+const CHECKLIST_FINDING_MATCHERS = [
+  { check: /sensitive logging|request\/response body logging/i, finding: /application logs|API response or request data logging|Dio logging interceptor/i },
+  { check: /secrets or private keys|debug endpoints or credentials/i, finding: /hardcoded credential|hardcoded password|private key|cryptographic key|debug endpoint/i },
+  { check: /Tokens stored in secure storage|Sensitive databases encrypted/i, finding: /sensitive data in SharedPreferences|sensitive value stored in preferences|sensitive data in GetStorage|sensitive data in Hive|sensitive data in local file|sensitive database fields/i },
+  { check: /external storage/i, finding: /external storage|shared external storage/i },
+  { check: /AES-ECB/i, finding: /ECB encryption/i },
+  { check: /AES-CBC/i, finding: /AES-CBC/i },
+  { check: /MD5\/SHA-1/i, finding: /MD5 usage|SHA-1 usage/i },
+  { check: /Random\(\)/i, finding: /random generator/i },
+  { check: /IVs\/nonces/i, finding: /static encryption IV or nonce/i },
+  { check: /Parameterized SQL|SQL injection/i, finding: /SQL injection/i },
+  { check: /HTTPS enforced|Android cleartext/i, finding: /Insecure HTTP URL|cleartext traffic/i },
+  { check: /iOS ATS/i, finding: /iOS arbitrary network loads|iOS insecure HTTP exception/i },
+  { check: /invalid certificates/i, finding: /certificate validation (?:bypass|disabled)/i },
+  { check: /tokens in URLs/i, finding: /credential in URL query/i },
+  { check: /allowBackup/i, finding: /Android backup/i },
+  { check: /debuggable release/i, finding: /debuggable enabled|Debuggable configuration/i },
+  { check: /Exported components|Content Providers/i, finding: /Exported Android component/i },
+  { check: /Minimal permissions/i, finding: /permission requires justification|external storage/i },
+  { check: /minSdk/i, finding: /minimum SDK/i },
+  { check: /deep links|intent injection/i, finding: /Deep-link handler|intent filter requires/i },
+  { check: /symbols stripped/i, finding: /iOS release binary stripping/i },
+  { check: /R8 and resource shrinking/i, finding: /minification disabled|resource shrinking disabled/i },
+  { check: /obfuscation and split debug/i, finding: /omit obfuscation|omit split debug/i },
+  { check: /dependency vulnerabilities/i, finding: /dependency/i }
+];
+
+function getChecklistStatus(report, item, coverage) {
+  const rule = CHECKLIST_FINDING_MATCHERS.find(candidate => candidate.check.test(item));
+  if (!rule || report.scanErrors.length) return "Partially Passed";
+  const matches = report.findings.filter(finding => rule.finding.test(finding.title));
+  if (matches.some(finding => ["CRITICAL", "HIGH"].includes(finding.severity))) return "Failed";
+  if (matches.length || coverage !== "Static indicators") return "Partially Passed";
+  return "Passed";
+}
+
 // Writes <ProjectName>_vapt_report.pdf into outDir and returns its path.
 async function writePdfReport(root, report, outDir, gate = null) {
   const projectName = path.basename(root);
@@ -2213,14 +2438,31 @@ async function writePdfReport(root, report, outDir, gate = null) {
     });
   }
 
+  doc.addPage().font("Helvetica-Bold").fontSize(14).fillColor("#000").text("Pre-release security checklist");
+  doc.moveDown(0.3).font("Helvetica").fontSize(9).fillColor("#444")
+    .text("Adapted from the Flutter Secure Coding skill. Passed means no indicator was detected by an automated-only check. Partially Passed means coverage is limited or manual verification remains. Failed means a related High/Critical finding was detected. These statuses are not proof of security.");
+  doc.moveDown(0.3);
+  drawPdfTable(doc, {
+    headers: ["Status", "Area", "Checklist item", "Coverage"],
+    colWidths: [80, 95, 235, 85],
+    rows: PRE_RELEASE_CHECKLIST.map(([area, item, coverage]) => {
+      const status = getChecklistStatus(report, item, coverage);
+      return {
+        color: ({
+          "Passed": "#15803d",
+          "Partially Passed": "#b45309",
+          "Failed": "#dc2626"
+        })[status],
+        cells: [status, area, item, coverage]
+      };
+    })
+  });
+
   doc.addPage().font("Helvetica-Bold").fontSize(14).fillColor("#000").text("MASVS coverage");
   doc.moveDown(0.3).font("Helvetica").fontSize(9);
   for (const m of report.masvsCoverage) {
     doc.text(`${m.control}: ${m.automatedIndicators ? "automated indicators" : "no automated checks"}, findings ${m.findings}, manual tests ${m.manualTests.join(", ") || "-"}`);
   }
-  doc.moveDown().font("Helvetica-Bold").fontSize(12).text("Limitations");
-  doc.font("Helvetica").fontSize(9);
-  for (const l of report.limitations) doc.text(`- ${l}`);
 
   doc.end();
   await done;
