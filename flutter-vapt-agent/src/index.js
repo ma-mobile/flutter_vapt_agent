@@ -600,6 +600,12 @@ registerFileScanTool(
         recommendation: "Ensure debuggable is disabled in release builds."
       },
       {
+        regex: /<uses-permission\b[^>]*android:name\s*=\s*["']android\.permission\.(?:READ|WRITE)_EXTERNAL_STORAGE["'][^>]*>/gi,
+        title: "App can read/write external storage",
+        severity: "LOW",
+        recommendation: "Validate any data read from external storage and never load executable code from it. Prefer scoped storage or the system picker."
+      },
+      {
         regex: /android:allowBackup\s*=\s*["']true["']/gi,
         title: "Android backup enabled",
         severity: "MEDIUM",
@@ -1428,7 +1434,39 @@ function dependencyResultToScan(payload) {
   return { scanType: "scan_dependencies", status: "COMPLETED", findings };
 }
 
-function consolidate(root, results) {
+const FLUTTER_FP_REFERENCE = "https://docs.flutter.dev/reference/security-false-positives";
+
+// Concerns the Flutter team documents as false positives from scanners built for other platforms.
+// requiresPackage limits a rule to projects whose pubspec.yaml uses a matching plugin.
+const KNOWN_FALSE_POSITIVES = [
+  { id: "FP-FORTIFY", pattern: /fortif|_chk\b/i, reason: "Dart code does not call libc functions directly; all access goes through the Dart standard library." },
+  { id: "FP-RELRO", pattern: /\bRELRO\b/i, reason: "Dart does not use the PLT/GOT. Its pool pointer lives at a randomized location, so RELRO does not apply." },
+  { id: "FP-STACK-CANARY", pattern: /stack canar|canary/i, reason: "Dart has no stack-allocated arrays and pure Dart is memory-safe; canaries only matter for native code." },
+  { id: "FP-INSECURE-LIBC-API", pattern: /\b_?(?:sscanf|strlen|fopen)\b/i, reason: "Scanners match function names in third-party code; occurrences cannot be attributed to the standard library calls." },
+  { id: "FP-MALLOC", pattern: /\b_?malloc\b.*\bcalloc\b|\bcalloc\b.*\b_?malloc\b/i, reason: "Using malloc is not automatically a vulnerability; replacing all malloc calls with calloc is not appropriate." },
+  { id: "FP-IOS-RPATH", pattern: /@rpath|runpath search path|LD_RUNPATH_SEARCH_PATHS/i, reason: "Flutter uses the default @executable_path/Frameworks. Attackers cannot swap frameworks on a sandboxed device, and code signing would block it." },
+  { id: "FP-CBC-PKCS", pattern: /CBC.*PKCS[57]|PKCS[57].*CBC/i, reason: "Reported for ExoPlayer's HLS Aes128DataSource; HLS DRM encryption is not a vulnerability affecting user data." },
+  {
+    id: "FP-EXTERNAL-STORAGE",
+    pattern: /(?:read|write)[/ ,a-z]*external storage|(?:READ|WRITE)_EXTERNAL_STORAGE/i,
+    requiresPackage: /^\s+(?:image_picker|file_picker|camera|video_player|photo_manager|image_gallery_saver)\w*:/m,
+    reason: "Image/file picker and camera plugins read local storage by design; this is their purpose, not a vulnerability."
+  },
+  { id: "FP-FILE-DELETE", pattern: /file\.?\s*delete\b/i, requiresPackage: /^\s+camera\w*:/m, reason: "Deleting temporary camera files recorded by the user on their own device carries no actual risk." },
+  { id: "FP-NX-BIT", pattern: /\bNX bit\b|noexecstack/i, obsolete: true, reason: "Fixed in current Dart and Flutter releases (the gnustack segment is emitted). Upgrade to the latest stable if you still see it." }
+];
+
+function classifyFalsePositive(finding, pubspec) {
+  const text = `${finding.title ?? ""} ${finding.description ?? ""} ${finding.evidence ?? ""}`;
+  for (const rule of KNOWN_FALSE_POSITIVES) {
+    if (!rule.pattern.test(text)) continue;
+    if (rule.requiresPackage && !rule.requiresPackage.test(pubspec)) continue;
+    return { ruleId: rule.id, reason: rule.reason, obsolete: Boolean(rule.obsolete), reference: FLUTTER_FP_REFERENCE };
+  }
+  return null;
+}
+
+function consolidate(root, results, pubspec = "") {
   const scanErrors = [];
   let findings = [];
   for (const result of results) {
@@ -1451,6 +1489,14 @@ function consolidate(root, results) {
       sevRank(b.severity) - sevRank(a.severity) ||
       String(a.file ?? "").localeCompare(String(b.file ?? "")) ||
       (a.line ?? 0) - (b.line ?? 0));
+
+  const falsePositives = [];
+  findings = findings.filter(finding => {
+    const fp = classifyFalsePositive(finding, pubspec);
+    if (!fp) return true;
+    falsePositives.push({ ...finding, falsePositive: fp });
+    return false;
+  });
 
   const severitySummary = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, UNKNOWN: 0 };
   const perControl = {};
@@ -1481,10 +1527,12 @@ function consolidate(root, results) {
     scansRun: results.map(r => ({ scanType: r?.scanType ?? "unknown", status: r?.status ?? "UNKNOWN" })),
     scanErrors,
     totalFindings: findings.length,
+    totalFalsePositives: falsePositives.length,
     severitySummary,
     masvsSummary: perControl,
     masvsCoverage,
     findings,
+    falsePositives,
     limitations: [
       "Static analysis produces indicators, not proof of exploitability.",
       "MASVS controls with no automated indicators need manual or runtime testing.",
@@ -1959,6 +2007,11 @@ function renderSummaryMarkdown(report, gate, comparison) {
     lines.push(``);
   }
   if (gate.notes.length) lines.push(`## Notes`, ...gate.notes.map(n => `- ${n}`), ``);
+  if (report.falsePositives?.length) {
+    lines.push(`## Known false positives (excluded)`, `Reference: ${FLUTTER_FP_REFERENCE}`, ``);
+    for (const f of report.falsePositives) lines.push(`- ${f.severity} ${f.title} (${f.file ?? "n/a"}): ${f.falsePositive.reason}`);
+    lines.push(``);
+  }
   lines.push(`## MASVS coverage`, `| Control | Automated indicators | Findings | Manual tests |`, `|---|---|---|---|`);
   for (const m of report.masvsCoverage) {
     lines.push(`| ${m.control} | ${m.automatedIndicators ? "yes (indicators only)" : "none"} | ${m.findings} | ${m.manualTests.join(", ") || "-"} |`);
@@ -2000,7 +2053,8 @@ async function writeJson(file, data) {
 
 async function scanProject(root, deps, options = {}) {
   const results = await deps.runAllScans(root, options);
-  return consolidate(root, results);
+  const pubspec = await readFile(path.join(root, "pubspec.yaml"), "utf8").catch(() => "");
+  return consolidate(root, results, pubspec);
 }
 
 async function gateProject(root, report, { baselineFile, failOnNew } = {}) {
@@ -2026,6 +2080,59 @@ async function gateProject(root, report, { baselineFile, failOnNew } = {}) {
 const PDF_SEVERITY_COLORS = {
   CRITICAL: "#7f1d1d", HIGH: "#dc2626", MEDIUM: "#f97316", LOW: "#2563eb", UNKNOWN: "#4b5563"
 };
+
+function pdfLocation(root, finding) {
+  if (!finding.file) return "-";
+  return `${toPosix(path.relative(root, path.resolve(root, finding.file)))}${finding.line ? `:${finding.line}` : ""}`;
+}
+
+// Draws a bordered table, repeating the header row on every page. The first cell of each row uses row.color.
+function drawPdfTable(doc, { headers, colWidths, rows }) {
+  const tableX = doc.page.margins.left;
+  const cellPadding = 4;
+
+  const drawHeader = () => {
+    let x = tableX;
+    const y = doc.y;
+    headers.forEach((header, i) => {
+      doc.rect(x, y, colWidths[i], 22).fillAndStroke("#e5e7eb", "#9ca3af");
+      doc.fillColor("#111827").font("Helvetica-Bold").fontSize(8)
+        .text(header, x + cellPadding, y + 6, { width: colWidths[i] - cellPadding * 2 });
+      x += colWidths[i];
+    });
+    doc.y = y + 22;
+  };
+
+  drawHeader();
+  for (const row of rows) {
+    const heights = row.cells.map((value, i) => {
+      doc.font(i === 0 ? "Helvetica-Bold" : "Helvetica").fontSize(7.5);
+      return doc.heightOfString(value, { width: colWidths[i] - cellPadding * 2, lineGap: 1 });
+    });
+    const rowHeight = Math.max(24, ...heights.map(height => height + cellPadding * 2));
+    if (doc.y + rowHeight > doc.page.height - doc.page.margins.bottom) {
+      doc.addPage();
+      doc.y = doc.page.margins.top;
+      drawHeader();
+    }
+
+    let x = tableX;
+    const y = doc.y;
+    row.cells.forEach((value, i) => {
+      doc.rect(x, y, colWidths[i], rowHeight).fillAndStroke("#ffffff", "#9ca3af");
+      doc.fillColor(i === 0 ? (row.color ?? "#000000") : "#111827")
+        .font(i === 0 ? "Helvetica-Bold" : "Helvetica")
+        .fontSize(7.5)
+        .text(value, x + cellPadding, y + cellPadding, {
+          width: colWidths[i] - cellPadding * 2,
+          height: rowHeight - cellPadding * 2,
+          lineGap: 1
+        });
+      x += colWidths[i];
+    });
+    doc.y = y + rowHeight;
+  }
+}
 
 // Writes <ProjectName>_vapt_report.pdf into outDir and returns its path.
 async function writePdfReport(root, report, outDir, gate = null) {
@@ -2055,7 +2162,8 @@ async function writePdfReport(root, report, outDir, gate = null) {
   doc.fillColor("#000").font("Helvetica-Bold").fontSize(14).text("Summary");
   doc.font("Helvetica").fontSize(11)
     .text(`Total findings: ${report.totalFindings}`)
-    .text(`Critical ${s.CRITICAL} | High ${s.HIGH} | Medium ${s.MEDIUM} | Low ${s.LOW} | Unknown ${s.UNKNOWN}`);
+    .text(`Critical ${s.CRITICAL} | High ${s.HIGH} | Medium ${s.MEDIUM} | Low ${s.LOW} | Unknown ${s.UNKNOWN}`)
+    .text(`Known false positives (listed separately): ${report.totalFalsePositives ?? 0}`);
   if (report.scanErrors.length) {
     doc.moveDown(0.5).font("Helvetica-Bold").text("Scanner errors");
     doc.font("Helvetica");
@@ -2067,64 +2175,41 @@ async function writePdfReport(root, report, outDir, gate = null) {
   doc.moveDown(0.3);
   if (!report.findings.length) doc.font("Helvetica").fontSize(11).text("No findings.");
   else {
-    const tableX = doc.page.margins.left;
-    const colWidths = [58, 145, 98, 72, 122];
-    const headers = ["Severity", "Finding", "Location", "MASVS", "Recommendation"];
-    const cellPadding = 4;
-    const tableWidth = colWidths.reduce((sum, width) => sum + width, 0);
+    drawPdfTable(doc, {
+      headers: ["Severity", "Finding", "Location", "MASVS", "Recommendation"],
+      colWidths: [58, 145, 98, 72, 122],
+      rows: report.findings.map(f => ({
+        color: PDF_SEVERITY_COLORS[f.severity],
+        cells: [
+          f.severity,
+          `${f.title}${f.description ? `\n${f.description}` : ""}`,
+          pdfLocation(root, f),
+          f.masvsControls.join(", ") || "-",
+          f.recommendation || "-"
+        ]
+      }))
+    });
+  }
 
-    function drawTableHeader() {
-      let x = tableX;
-      const y = doc.y;
-      headers.forEach((header, i) => {
-        doc.rect(x, y, colWidths[i], 22).fillAndStroke("#e5e7eb", "#9ca3af");
-        doc.fillColor("#111827").font("Helvetica-Bold").fontSize(8)
-          .text(header, x + cellPadding, y + 6, { width: colWidths[i] - cellPadding * 2 });
-        x += colWidths[i];
-      });
-      doc.y = y + 22;
-    }
-
-    drawTableHeader();
-    report.findings.forEach(f => {
-      const location = f.file
-        ? `${toPosix(path.relative(root, path.resolve(root, f.file)))}${f.line ? `:${f.line}` : ""}`
-        : "-";
-      const values = [
-        f.severity,
-        `${f.title}${f.description ? `\n${f.description}` : ""}`,
-        location,
-        f.masvsControls.join(", ") || "-",
-        f.recommendation || "-"
-      ];
-      const heights = values.map((value, i) => doc.heightOfString(value, {
-        width: colWidths[i] - cellPadding * 2,
-        font: i === 0 ? "Helvetica-Bold" : "Helvetica",
-        fontSize: 7.5,
-        lineGap: 1
-      }));
-      const rowHeight = Math.max(24, ...heights.map(height => height + cellPadding * 2));
-      if (doc.y + rowHeight > doc.page.height - doc.page.margins.bottom) {
-        doc.addPage();
-        doc.y = doc.page.margins.top;
-        drawTableHeader();
-      }
-
-      let x = tableX;
-      const y = doc.y;
-      values.forEach((value, i) => {
-        doc.rect(x, y, colWidths[i], rowHeight).fillAndStroke("#ffffff", "#9ca3af");
-        doc.fillColor(i === 0 ? (PDF_SEVERITY_COLORS[f.severity] ?? "#000000") : "#111827")
-          .font(i === 0 ? "Helvetica-Bold" : "Helvetica")
-          .fontSize(7.5)
-          .text(value, x + cellPadding, y + cellPadding, {
-            width: colWidths[i] - cellPadding * 2,
-            height: rowHeight - cellPadding * 2,
-            lineGap: 1
-          });
-        x += colWidths[i];
-      });
-      doc.y = y + rowHeight;
+  const falsePositives = report.falsePositives ?? [];
+  doc.addPage().font("Helvetica-Bold").fontSize(14).fillColor("#000").text("Known false positives (excluded from findings and gate)");
+  doc.moveDown(0.3).font("Helvetica").fontSize(9).fillColor("#444")
+    .text(`Reference: ${FLUTTER_FP_REFERENCE}`);
+  doc.moveDown(0.3);
+  if (!falsePositives.length) doc.fillColor("#000").fontSize(11).text("None detected.");
+  else {
+    drawPdfTable(doc, {
+      headers: ["Severity", "Finding", "Location", "Why it is a false positive"],
+      colWidths: [58, 145, 98, 194],
+      rows: falsePositives.map(f => ({
+        color: "#6b7280",
+        cells: [
+          f.severity,
+          f.title,
+          pdfLocation(root, f),
+          `${f.falsePositive.reason}${f.falsePositive.obsolete ? " (obsolete concern)" : ""} [${f.falsePositive.ruleId}]`
+        ]
+      }))
     });
   }
 
