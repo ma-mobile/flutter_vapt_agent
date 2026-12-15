@@ -2203,6 +2203,37 @@ function pdfLocation(root, finding) {
   return `${toPosix(path.relative(root, path.resolve(root, finding.file)))}${finding.line ? `:${finding.line}` : ""}`;
 }
 
+const PDF_MAX_LOCATIONS_PER_ROW = 35;
+
+// Collapses findings with the same title and severity into one entry listing every distinct location.
+function groupFindingsForPdf(root, findings) {
+  const groups = new Map();
+  for (const finding of findings) {
+    const key = `${finding.severity}|${finding.title}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { finding, locations: new Set(), masvs: new Set() };
+      groups.set(key, group);
+    }
+    group.locations.add(pdfLocation(root, finding));
+    for (const control of finding.masvsControls ?? []) group.masvs.add(control);
+  }
+  return [...groups.values()].map(group => ({
+    finding: group.finding,
+    locations: [...group.locations],
+    masvs: [...group.masvs]
+  }));
+}
+
+// One row per group; long location lists continue on extra rows so a row never outgrows a page.
+function pdfLocationChunks(locations) {
+  const chunks = [];
+  for (let i = 0; i < locations.length; i += PDF_MAX_LOCATIONS_PER_ROW) {
+    chunks.push(locations.slice(i, i + PDF_MAX_LOCATIONS_PER_ROW).map(l => `\u2022 ${l}`).join("\n"));
+  }
+  return chunks;
+}
+
 // Draws a bordered table, repeating the header row on every page. The first cell of each row uses row.color.
 function drawPdfTable(doc, { headers, colWidths, rows }) {
   const tableX = doc.page.margins.left;
@@ -2375,7 +2406,6 @@ async function writePdfReport(root, report, outDir, gate = null) {
     doc.pipe(stream);
   });
 
-  const s = report.severitySummary;
   doc.font("Helvetica-Bold").fontSize(20).text(`Flutter VAPT Report: ${projectName}`);
   doc.font("Helvetica").fontSize(10).fillColor("#444")
     .text(`Project path: ${root}`)
@@ -2384,11 +2414,21 @@ async function writePdfReport(root, report, outDir, gate = null) {
   if (gate) doc.text(`Security gate: ${gate.decision} (blocking ${gate.counts.blocking}, warnings ${gate.counts.warnings}, waived ${gate.counts.waived})`);
   doc.moveDown();
 
+  const groupedFindings = groupFindingsForPdf(root, report.findings);
+  const groupedSeverity = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, UNKNOWN: 0 };
+  for (const group of groupedFindings) {
+    groupedSeverity[Object.hasOwn(groupedSeverity, group.finding.severity) ? group.finding.severity : "UNKNOWN"]++;
+  }
+  const falsePositiveGroups = groupFindingsForPdf(root, report.falsePositives ?? []).length;
+
   doc.fillColor("#000").font("Helvetica-Bold").fontSize(14).text("Summary");
   doc.font("Helvetica").fontSize(11)
-    .text(`Total findings: ${report.totalFindings}`)
-    .text(`Critical ${s.CRITICAL} | High ${s.HIGH} | Medium ${s.MEDIUM} | Low ${s.LOW} | Unknown ${s.UNKNOWN}`)
-    .text(`Known false positives (listed separately): ${report.totalFalsePositives ?? 0}`);
+    .text(`Total findings: ${groupedFindings.length}`)
+    .text(`Critical ${groupedSeverity.CRITICAL} | High ${groupedSeverity.HIGH} | Medium ${groupedSeverity.MEDIUM} | Low ${groupedSeverity.LOW} | Unknown ${groupedSeverity.UNKNOWN}`)
+    .text(`Known false positives (listed separately): ${falsePositiveGroups}`);
+  doc.fontSize(9).fillColor("#444")
+    .text(`Findings with the same title and severity are counted once. Total occurrences across the project: ${report.totalFindings}.`);
+  doc.fillColor("#000").fontSize(11);
   if (report.scanErrors.length) {
     doc.moveDown(0.5).font("Helvetica-Bold").text("Scanner errors");
     doc.font("Helvetica");
@@ -2403,16 +2443,19 @@ async function writePdfReport(root, report, outDir, gate = null) {
     drawPdfTable(doc, {
       headers: ["Severity", "Finding", "Location", "MASVS", "Recommendation"],
       colWidths: [58, 145, 98, 72, 122],
-      rows: report.findings.map(f => ({
-        color: PDF_SEVERITY_COLORS[f.severity],
-        cells: [
-          f.severity,
-          `${f.title}${f.description ? `\n${f.description}` : ""}`,
-          pdfLocation(root, f),
-          f.masvsControls.join(", ") || "-",
-          f.recommendation || "-"
-        ]
-      }))
+      rows: groupFindingsForPdf(root, report.findings).flatMap(({ finding: f, locations, masvs }) =>
+        pdfLocationChunks(locations).map((chunk, index) => ({
+          color: PDF_SEVERITY_COLORS[f.severity],
+          cells: [
+            f.severity,
+            index === 0
+              ? `${f.title}${locations.length > 1 ? ` (${locations.length} locations)` : ""}${f.description ? `\n${f.description}` : ""}`
+              : `${f.title} (continued)`,
+            chunk,
+            index === 0 ? masvs.join(", ") || "-" : "",
+            index === 0 ? f.recommendation || "-" : ""
+          ]
+        })))
     });
   }
 
@@ -2426,15 +2469,18 @@ async function writePdfReport(root, report, outDir, gate = null) {
     drawPdfTable(doc, {
       headers: ["Severity", "Finding", "Location", "Why it is a false positive"],
       colWidths: [58, 145, 98, 194],
-      rows: falsePositives.map(f => ({
-        color: "#6b7280",
-        cells: [
-          f.severity,
-          f.title,
-          pdfLocation(root, f),
-          `${f.falsePositive.reason}${f.falsePositive.obsolete ? " (obsolete concern)" : ""} [${f.falsePositive.ruleId}]`
-        ]
-      }))
+      rows: groupFindingsForPdf(root, falsePositives).flatMap(({ finding: f, locations }) =>
+        pdfLocationChunks(locations).map((chunk, index) => ({
+          color: "#6b7280",
+          cells: [
+            f.severity,
+            index === 0 ? f.title : `${f.title} (continued)`,
+            chunk,
+            index === 0
+              ? `${f.falsePositive.reason}${f.falsePositive.obsolete ? " (obsolete concern)" : ""} [${f.falsePositive.ruleId}]`
+              : ""
+          ]
+        })))
     });
   }
 
