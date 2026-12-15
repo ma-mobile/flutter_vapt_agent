@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flutter VAPT Scanner</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">MOBILE SECURITY</p>
+      <h1>Flutter VAPT Scanner</h1>
+      <p>Scan a local Flutter project and generate a security report.</p>
+    </header>
+    <section class="card">
+      <form id="scan-form">
+        <label for="project-path">Project folder path</label>
+        <p class="hint">Enter the absolute path to a local folder containing <code>pubspec.yaml</code>.</p>
+        <input id="project-path" name="projectPath" type="text" placeholder="C:\path\to\flutter_app" required autocomplete="off">
+        <button id="scan-button" type="submit">Start scan</button>
+      </form>
+      <p class="hint">Reports are saved in the project's <code>vapt-report</code> folder. Dependency checks may require internet access.</p>
+    </section>
+    <section class="card" aria-live="polite">
+      <h2>Scan status</h2>
+      <p id="status">Ready to scan.</p>
+      <div id="results" hidden>
+        <p id="summary"></p>
+        <p id="severities"></p>
+        <p id="scan-errors" class="error"></p>
+        <div class="links">
+          <a href="/api/report/pdf">Download PDF</a>
+          <a href="/api/report/json">Download JSON</a>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
