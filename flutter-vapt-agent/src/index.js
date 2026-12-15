@@ -13,6 +13,8 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify, parseArgs } from "node:util";
 import YAML from "yaml";
+import PDFDocument from "pdfkit";
+import { createWriteStream } from "node:fs";
 import { calculateBaseScore } from "cvss4";
 
 const execFileAsync = promisify(execFile);
@@ -26,6 +28,8 @@ const IGNORED_DIRS = new Set([
   ".git", "node_modules", "build", ".dart_tool", "Pods",
   "DerivedData", ".gradle", ".idea", ".vscode", "coverage"
 ]);
+// Flutter test folders at the project root only: tests are not shipped and mostly produce fake-secret/localhost noise.
+const IGNORED_ROOT_DIRS = new Set(["test", "integration_test"]);
 const MAX_FILE_SIZE = 1024 * 1024;
 const MAX_ARTIFACT_SIZE = 500 * 1024 * 1024;
 
@@ -129,7 +133,8 @@ async function collectFiles(root, extensions) {
       if (entry.isSymbolicLink()) continue;
       const fullPath = path.join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (!IGNORED_DIRS.has(entry.name)) await walk(fullPath);
+        const skipRootDir = directory === root && IGNORED_ROOT_DIRS.has(entry.name);
+        if (!IGNORED_DIRS.has(entry.name) && !skipRootDir) await walk(fullPath);
       } else if (
         entry.isFile() &&
         extensions.includes(path.extname(entry.name).toLowerCase())
@@ -2018,6 +2023,125 @@ async function gateProject(root, report, { baselineFile, failOnNew } = {}) {
   return { gate, comparison, triaged };
 }
 
+const PDF_SEVERITY_COLORS = {
+  CRITICAL: "#7f1d1d", HIGH: "#dc2626", MEDIUM: "#f97316", LOW: "#2563eb", UNKNOWN: "#4b5563"
+};
+
+// Writes <ProjectName>_vapt_report.pdf into outDir and returns its path.
+async function writePdfReport(root, report, outDir, gate = null) {
+  const projectName = path.basename(root);
+  const safeName = projectName.replace(/[^A-Za-z0-9._-]+/g, "_");
+  const file = path.join(outDir, `${safeName}_vapt_report.pdf`);
+  await mkdir(outDir, { recursive: true });
+
+  const doc = new PDFDocument({ margin: 50, size: "A4", info: { Title: `VAPT Report - ${projectName}` } });
+  const done = new Promise((resolve, reject) => {
+    const stream = createWriteStream(file);
+    stream.on("finish", resolve);
+    stream.on("error", reject);
+    doc.on("error", reject);
+    doc.pipe(stream);
+  });
+
+  const s = report.severitySummary;
+  doc.font("Helvetica-Bold").fontSize(20).text(`Flutter VAPT Report: ${projectName}`);
+  doc.font("Helvetica").fontSize(10).fillColor("#444")
+    .text(`Project path: ${root}`)
+    .text(`Generated: ${report.generatedAt}`)
+    .text(`Status: ${report.status}`);
+  if (gate) doc.text(`Security gate: ${gate.decision} (blocking ${gate.counts.blocking}, warnings ${gate.counts.warnings}, waived ${gate.counts.waived})`);
+  doc.moveDown();
+
+  doc.fillColor("#000").font("Helvetica-Bold").fontSize(14).text("Summary");
+  doc.font("Helvetica").fontSize(11)
+    .text(`Total findings: ${report.totalFindings}`)
+    .text(`Critical ${s.CRITICAL} | High ${s.HIGH} | Medium ${s.MEDIUM} | Low ${s.LOW} | Unknown ${s.UNKNOWN}`);
+  if (report.scanErrors.length) {
+    doc.moveDown(0.5).font("Helvetica-Bold").text("Scanner errors");
+    doc.font("Helvetica");
+    for (const e of report.scanErrors) doc.text(`- ${e.scanType}: ${e.error}`);
+  }
+  doc.moveDown();
+
+  doc.font("Helvetica-Bold").fontSize(14).text("Findings");
+  doc.moveDown(0.3);
+  if (!report.findings.length) doc.font("Helvetica").fontSize(11).text("No findings.");
+  else {
+    const tableX = doc.page.margins.left;
+    const colWidths = [58, 145, 98, 72, 122];
+    const headers = ["Severity", "Finding", "Location", "MASVS", "Recommendation"];
+    const cellPadding = 4;
+    const tableWidth = colWidths.reduce((sum, width) => sum + width, 0);
+
+    function drawTableHeader() {
+      let x = tableX;
+      const y = doc.y;
+      headers.forEach((header, i) => {
+        doc.rect(x, y, colWidths[i], 22).fillAndStroke("#e5e7eb", "#9ca3af");
+        doc.fillColor("#111827").font("Helvetica-Bold").fontSize(8)
+          .text(header, x + cellPadding, y + 6, { width: colWidths[i] - cellPadding * 2 });
+        x += colWidths[i];
+      });
+      doc.y = y + 22;
+    }
+
+    drawTableHeader();
+    report.findings.forEach(f => {
+      const location = f.file
+        ? `${toPosix(path.relative(root, path.resolve(root, f.file)))}${f.line ? `:${f.line}` : ""}`
+        : "-";
+      const values = [
+        f.severity,
+        `${f.title}${f.description ? `\n${f.description}` : ""}`,
+        location,
+        f.masvsControls.join(", ") || "-",
+        f.recommendation || "-"
+      ];
+      const heights = values.map((value, i) => doc.heightOfString(value, {
+        width: colWidths[i] - cellPadding * 2,
+        font: i === 0 ? "Helvetica-Bold" : "Helvetica",
+        fontSize: 7.5,
+        lineGap: 1
+      }));
+      const rowHeight = Math.max(24, ...heights.map(height => height + cellPadding * 2));
+      if (doc.y + rowHeight > doc.page.height - doc.page.margins.bottom) {
+        doc.addPage();
+        doc.y = doc.page.margins.top;
+        drawTableHeader();
+      }
+
+      let x = tableX;
+      const y = doc.y;
+      values.forEach((value, i) => {
+        doc.rect(x, y, colWidths[i], rowHeight).fillAndStroke("#ffffff", "#9ca3af");
+        doc.fillColor(i === 0 ? (PDF_SEVERITY_COLORS[f.severity] ?? "#000000") : "#111827")
+          .font(i === 0 ? "Helvetica-Bold" : "Helvetica")
+          .fontSize(7.5)
+          .text(value, x + cellPadding, y + cellPadding, {
+            width: colWidths[i] - cellPadding * 2,
+            height: rowHeight - cellPadding * 2,
+            lineGap: 1
+          });
+        x += colWidths[i];
+      });
+      doc.y = y + rowHeight;
+    });
+  }
+
+  doc.addPage().font("Helvetica-Bold").fontSize(14).fillColor("#000").text("MASVS coverage");
+  doc.moveDown(0.3).font("Helvetica").fontSize(9);
+  for (const m of report.masvsCoverage) {
+    doc.text(`${m.control}: ${m.automatedIndicators ? "automated indicators" : "no automated checks"}, findings ${m.findings}, manual tests ${m.manualTests.join(", ") || "-"}`);
+  }
+  doc.moveDown().font("Helvetica-Bold").fontSize(12).text("Limitations");
+  doc.font("Helvetica").fontSize(9);
+  for (const l of report.limitations) doc.text(`- ${l}`);
+
+  doc.end();
+  await done;
+  return file;
+}
+
 function slim(report) {
   const { findings, masvsCoverage, ...rest } = report;
   return rest;
@@ -2037,9 +2161,11 @@ function registerGovernanceTools(server, deps) {
     const report = await scanProject(root, deps);
     const file = resolveInside(root, REPORT_DEFAULT);
     await writeJson(file, report);
+    const reportPdf = await writePdfReport(root, report, path.dirname(file));
     return textResponse({
       ...slim(report),
       reportPath: file,
+      reportPdf,
       topFindings: report.findings.slice(0, 15).map(f => ({
         fingerprint: f.fingerprint, severity: f.severity, title: f.title, file: f.file, line: f.line, masvs: f.owaspControl
       }))
@@ -2172,14 +2298,14 @@ async function runCli(argv, deps) {
     allowPositionals: true,
     options: {
       project: { type: "string", default: "." },
-      out: { type: "string", default: "vapt-report" },
+      out: { type: "string" },
       baseline: { type: "string" },
       "fail-on-new": { type: "boolean", default: false }
     }
   });
   const command = positionals[0] ?? "gate";
   const root = await deps.validateProjectPath(values.project);
-  const outDir = path.resolve(values.out);
+  const outDir = values.out ? path.resolve(values.out) : path.join(root, "vapt-report");
   const baselineFile = values.baseline ? path.resolve(root, values.baseline) : undefined;
 
   if (!["gate", "scan", "baseline"].includes(command)) {
@@ -2192,7 +2318,9 @@ async function runCli(argv, deps) {
   await writeJson(path.join(root, REPORT_DEFAULT), report);
 
   if (command === "scan") {
+    const pdfFile = await writePdfReport(root, report, outDir);
     console.log(JSON.stringify(slim(report), null, 2));
+    console.log(`PDF report: ${pdfFile}`);
     return;
   }
 
@@ -2212,6 +2340,7 @@ async function runCli(argv, deps) {
   await writeFile(summaryFile, renderSummaryMarkdown(report, gate, comparison));
   await writeFile(path.join(outDir, "manual-test-plan.md"), renderManualPlanMarkdown(buildManualPlan(report)));
   await writeJson(path.join(outDir, "gate.json"), gate);
+  console.log(`PDF report: ${await writePdfReport(root, report, outDir, gate)}`);
   if (comparison) await writeJson(path.join(outDir, "comparison.json"), comparison);
 
   for (const finding of gate.blocking) azureIssue("error", finding);
