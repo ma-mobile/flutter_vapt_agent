@@ -10,14 +10,17 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify, parseArgs } from "node:util";
+import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import PDFDocument from "pdfkit";
 import { createWriteStream } from "node:fs";
 import { calculateBaseScore } from "cvss4";
 
 const execFileAsync = promisify(execFile);
+const APP_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const DART_ANALYZER_DIR = path.join(APP_ROOT, "tools", "dart_analyzer");
 
 const server = new McpServer({
   name: "flutter-vapt-agent",
@@ -245,7 +248,73 @@ async function readProjectFiles(root, extensions) {
       });
     }
   }
+  await annotateDartSourceMetadata(files);
   return { files, skippedFiles };
+}
+
+async function annotateDartSourceMetadata(files) {
+  const dartFiles = files.filter(file => path.extname(file.file).toLowerCase() === ".dart");
+  if (!dartFiles.length) return;
+
+  const input = JSON.stringify(dartFiles.map(file => ({
+    file: file.file,
+    source: file.raw ?? file.content
+  })));
+  if (Buffer.byteLength(input, "utf8") > 64 * 1024 * 1024) {
+    throw new Error("Dart AST input exceeds 64 MB; reduce the project scan scope.");
+  }
+
+  const command = process.platform === "win32" ? (process.env.ComSpec ?? "cmd.exe") : "dart";
+  const args = process.platform === "win32"
+    ? ["/d", "/s", "/c", "dart run bin/analyze_storage_keys.dart"]
+    : ["run", "bin/analyze_storage_keys.dart"];
+  const child = spawn(command, args, {
+    cwd: DART_ANALYZER_DIR,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"]
+  });
+  let stdout = "";
+  let stderr = "";
+  const outputLimit = 8 * 1024 * 1024;
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", chunk => {
+    stdout += chunk;
+    if (Buffer.byteLength(stdout, "utf8") > outputLimit) child.kill();
+  });
+  child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-8192); });
+
+  const exitCode = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.stdin.once("error", reject);
+    child.once("close", (code, signal) => {
+      if (signal) reject(new Error(`Dart AST analyzer stopped by signal ${signal}.`));
+      else resolve(code);
+    });
+    child.stdin.end(input);
+  }).catch(error => {
+    if (error.code === "ENOENT") {
+      throw new Error("Dart SDK is required for Dart AST analysis. Install Flutter/Dart, then run `dart pub get` in flutter-vapt-agent/tools/dart_analyzer.");
+    }
+    throw error;
+  });
+
+  if (exitCode !== 0) {
+    throw new Error(`Dart AST analysis failed. Run \`dart pub get\` in flutter-vapt-agent/tools/dart_analyzer. ${stderr.trim()}`);
+  }
+
+  let annotations;
+  try {
+    annotations = JSON.parse(stdout);
+  } catch (error) {
+    throw new Error(`Dart AST analyzer returned invalid output: ${error.message}`);
+  }
+  for (const file of dartFiles) {
+    const fileAnnotations = annotations[file.file] ?? {};
+    file.secureStorageKeyLabelLines =
+      fileAnnotations.secureStorageKeyLabelLines ?? [];
+    file.sqliteOpenCalls = fileAnnotations.sqliteOpenCalls ?? [];
+  }
 }
 
 function makeFinding({
@@ -575,12 +644,20 @@ registerFileScanTool(
         for (const match of (file.raw ?? file.content).matchAll(check.regex)) {
           const candidate = match[2] ?? match[0];
           if (/example|placeholder|dummy|your[_ -]?key|replace[_ -]?me|changeme/i.test(candidate)) continue;
+          const line = getLineNumber(file.raw ?? file.content, match.index);
+          const declaredName = match[1]?.toLowerCase().replace(/[^a-z0-9]/g, "");
+          const declaredValue = candidate.toLowerCase().replace(/[^a-z0-9]/g, "");
+          if (
+            check.title === "Potential hardcoded credential" &&
+            file.secureStorageKeyLabelLines?.includes(line) &&
+            declaredName === declaredValue
+          ) continue;
           findings.push(makeFinding({
             id: `SECRET-${findings.length + 1}`,
             title: check.title,
             severity: check.severity,
             file: file.file,
-            line: getLineNumber((file.raw ?? file.content), match.index),
+            line,
             evidence: "[REDACTED]",
             recommendation: check.recommendation,
             masvsCategory: "CODE",
@@ -830,7 +907,7 @@ registerFileScanTool(
       recommendation: "Generate a unique unpredictable IV/nonce for each encryption operation and never reuse it with the same key."
     },
     {
-      regex: /(?:Key\.fromUtf8|SecretKey)\s*\(\s*["'][^"']{16,}["']|(?:encryptionKey|secretKey|cryptoKey)\s*[:=]\s*["'][^"']{16,}["']/gi,
+      regex: /(?:Key\.fromUtf8|SecretKey)\s*\(\s*["'][^"']{16,}["']/gi,
       title: "Potential hardcoded cryptographic key",
       severity: "CRITICAL",
       evidence: "[REDACTED]",
@@ -838,7 +915,10 @@ registerFileScanTool(
       recommendation: "Generate encryption keys securely and store them in platform-backed secure storage; never bundle literal keys."
     }
   ], "CRYPTO", "CRYPTO", "LOW"),
-  ["Algorithm names alone do not establish insecure usage; review context and implementation."]
+  [
+    "Algorithm names alone do not establish insecure usage; review context and implementation.",
+    "Hardcoded keys assigned to variables or passed indirectly may not be detected."
+  ]
 );
 
 // TOOL 10: LOGGING
@@ -1015,7 +1095,7 @@ registerFileScanTool(
   [".dart", ".kt", ".java", ".swift"],
   files => findingsFromChecks(files, [
     {
-      regex: /\b(?:refreshToken|refresh_token)\b/gi,
+      regex: /\b(?:refreshAccessToken|refreshToken|refresh_token)\s*\(/gi,
       title: "Token refresh implementation requires review",
       severity: "LOW",
       recommendation: "Verify refresh token rotation, expiry handling and concurrency control."
@@ -1119,27 +1199,45 @@ registerFileScanTool(
   "scan_local_db",
   "Inspect SQLite and Hive usage for potential sensitive local data storage.",
   [".dart", ".yaml", ".yml", ".gradle", ".kts"],
-  files => findingsFromChecks(files, [
-    {
-      regex: /\b(?:sqflite|openDatabase|sqlite3\.open|DatabaseFactory)\b/gi,
-      title: "Local SQLite database requires encryption review",
-      severity: "LOW",
-      recommendation: "Determine whether sensitive records are encrypted at rest; consider SQLCipher where appropriate."
-    },
-    {
-      regex: /\b(?:Hive\.openBox|Hive\.openLazyBox)\b/gi,
-      title: "Hive local storage requires encryption review",
-      severity: "LOW",
-      recommendation: "Verify encryption for sensitive boxes and secure encryption-key management."
-    },
-    {
-      regex: /(?:CREATE TABLE|INSERT INTO)[\s\S]{0,200}(?:token|password|secret|email|phone)/gi,
-      title: "Potential sensitive database fields",
-      severity: "MEDIUM",
-      recommendation: "Review database schema and encrypt sensitive records where required."
+  files => {
+    const findings = [];
+    for (const file of files) {
+      for (const call of file.sqliteOpenCalls ?? []) {
+        if (call.encrypted || call.debugOnly) continue;
+        findings.push(makeFinding({
+          id: `DB-${findings.length + 1}`,
+          title: "Local SQLite database requires encryption review",
+          severity: "LOW",
+          file: file.file,
+          line: call.line,
+          evidence: "[SQLite database opened without verifiable encryption]",
+          recommendation: "Verify that release database-opening paths use an encrypted implementation with a non-empty key.",
+          confidence: "MEDIUM",
+          masvsCategory: "STORAGE",
+          matchKey: shortHash(`${file.file}:${call.line}`)
+        }));
+      }
     }
-  ], "DB", "STORAGE", "LOW"),
-  ["Database usage does not prove sensitive data is stored; encryption must be verified against runtime data."]
+    findings.push(...findingsFromChecks(files, [
+      {
+        regex: /\b(?:Hive\.openBox|Hive\.openLazyBox)\b/gi,
+        title: "Hive local storage requires encryption review",
+        severity: "LOW",
+        recommendation: "Verify encryption for sensitive boxes and secure encryption-key management."
+      },
+      {
+        regex: /(?:CREATE TABLE|INSERT INTO)[\s\S]{0,200}(?:token|password|secret|email|phone)/gi,
+        title: "Potential sensitive database fields",
+        severity: "MEDIUM",
+        recommendation: "Review database schema and encrypt sensitive records where required."
+      }
+    ], "DB", "STORAGE", "LOW"));
+    return findings;
+  },
+  [
+    "SQLite findings are based on Dart database-opening calls, not dependency declarations.",
+    "Database usage does not prove sensitive data is stored; encryption must be verified against runtime data."
+  ]
 );
 
 // TOOL 19: APK / IPA BINARY SCANNER

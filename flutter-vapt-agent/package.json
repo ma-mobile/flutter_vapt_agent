@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/index.js",
     "ui": "node src/ui-server.js",
-    "test": "echo \"Tests not configured yet\""
+    "test": "node --test"
   },
   "keywords": [
     "flutter",

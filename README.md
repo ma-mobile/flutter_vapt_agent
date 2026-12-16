@@ -2,15 +2,18 @@
 
 A Node.js tool for assessing Flutter Android and iOS projects. It scans source and configuration for potential security issues, checks resolved Pub dependencies against OSV, and generates a PDF and JSON report. It also exposes tools through an MCP server.
 
-Checks include secrets, storage, SQL, cryptography, network and WebView configuration, Android and iOS settings, logging, and release hardening. The root `test` and `integration_test` folders are excluded from source scanning.
+Checks include secrets, storage, SQL, cryptography, network and WebView configuration, Android and iOS settings, logging, and release hardening. Dart source uses the Dart analyzer AST to recognize string constants passed as `FlutterSecureStorage` key names; those labels are not treated as hardcoded credentials. The root `test` and `integration_test` folders are excluded from source scanning.
 
 ## Setup
 
-Install Node.js and npm, then install the dependencies from this repository's root:
+Install Node.js/npm and Dart SDK 3.9 or newer (included with compatible Flutter SDKs). From this repository's root, install the Node.js dependencies and prepare the Dart AST helper:
 
 ```powershell
 cd .\flutter-vapt-agent
 npm install
+cd .\tools\dart_analyzer
+dart pub get
+cd ..\..
 ```
 
 The target must be a local Flutter project. Dependency scanning uses `pubspec.lock` and queries OSV.dev, so internet access may be required.

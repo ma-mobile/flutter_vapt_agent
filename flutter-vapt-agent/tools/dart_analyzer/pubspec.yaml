@@ -1,0 +1,7 @@
+name: flutter_vapt_dart_analyzer
+description: Dart AST helper for Flutter VAPT static scanning.
+publish_to: none
+environment:
+  sdk: ">=3.9.0 <4.0.0"
+dependencies:
+  analyzer: ^10.2.0
