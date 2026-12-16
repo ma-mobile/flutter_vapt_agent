@@ -46,6 +46,8 @@ node src/index.js --cli scan --project <project_local_path>
 
 Quote paths containing spaces. The command prints a scan summary and the PDF location. An optional `--out <directory>` changes where the CLI writes the PDF and `latest.json`.
 
+CLI scan progress is shown on standard error as completed scan stages, not an estimate of elapsed time. The percentage reaches 100% before the PDF is generated; use `--no-progress` to hide these messages.
+
 ## Reports
 
 By default, both methods save reports inside the scanned project:

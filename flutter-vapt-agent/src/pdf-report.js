@@ -5,7 +5,11 @@ import PDFDocument from "pdfkit";
 import { FLUTTER_FP_REFERENCE, toPosix } from "./utils.js";
 
 const PDF_SEVERITY_COLORS = {
-  CRITICAL: "#7f1d1d", HIGH: "#dc2626", MEDIUM: "#f97316", LOW: "#2563eb", UNKNOWN: "#4b5563"
+  CRITICAL: "#7f1d1d", HIGH: "#991b1b", MEDIUM: "#9a3412", LOW: "#1e40af", UNKNOWN: "#374151"
+};
+
+const PDF_SEVERITY_BACKGROUNDS = {
+  CRITICAL: "#fecaca", HIGH: "#fee2e2", MEDIUM: "#ffedd5", LOW: "#dbeafe", UNKNOWN: "#f3f4f6"
 };
 
 function pdfLocation(root, finding) {
@@ -44,51 +48,95 @@ function pdfLocationChunks(locations) {
   return chunks;
 }
 
-// Draws a bordered table, repeating the header row on every page. The first cell of each row uses row.color.
 function drawPdfTable(doc, { headers, colWidths, rows }) {
   const tableX = doc.page.margins.left;
   const cellPadding = 4;
+  const fontSize = 8.5;
+  const headerHeight = 24;
+
+  const cellHeight = (value, i) => {
+    doc.font(i === 0 ? "Helvetica-Bold" : "Helvetica").fontSize(fontSize);
+    return doc.heightOfString(value, { width: colWidths[i] - cellPadding * 2, lineGap: 1 });
+  };
+
+  const splitCell = (value, i, maxHeight) => {
+    if (!value || cellHeight(value, i) <= maxHeight) return [value, ""];
+    let low = 1;
+    let high = value.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (cellHeight(value.slice(0, mid), i) <= maxHeight) low = mid;
+      else high = mid - 1;
+    }
+    let end = low;
+    const newline = value.lastIndexOf("\n", end - 1);
+    if (newline > end / 2) {
+      end = newline + 1;
+    } else {
+      const boundary = value.slice(0, end).search(/\s+\S*$/);
+      if (boundary > end / 2) end = boundary + 1;
+    }
+    if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--;
+    return [value.slice(0, end), value.slice(end)];
+  };
 
   const drawHeader = () => {
     let x = tableX;
     const y = doc.y;
     headers.forEach((header, i) => {
-      doc.rect(x, y, colWidths[i], 22).fillAndStroke("#e5e7eb", "#9ca3af");
-      doc.fillColor("#111827").font("Helvetica-Bold").fontSize(8)
+doc.rect(x, y, colWidths[i], headerHeight).fillAndStroke("#F1F5F9", "#9ca3af");
+doc.fillColor("#0F172A").font("Helvetica-Bold").fontSize(9)
         .text(header, x + cellPadding, y + 6, { width: colWidths[i] - cellPadding * 2 });
       x += colWidths[i];
     });
-    doc.y = y + 22;
+    doc.y = y + headerHeight;
+  };
+
+  const nextPage = () => {
+    doc.addPage();
+    doc.y = doc.page.margins.top;
+    drawHeader();
   };
 
   drawHeader();
   for (const row of rows) {
-    const heights = row.cells.map((value, i) => {
-      doc.font(i === 0 ? "Helvetica-Bold" : "Helvetica").fontSize(7.5);
-      return doc.heightOfString(value, { width: colWidths[i] - cellPadding * 2, lineGap: 1 });
-    });
-    const rowHeight = Math.max(24, ...heights.map(height => height + cellPadding * 2));
-    if (doc.y + rowHeight > doc.page.height - doc.page.margins.bottom) {
-      doc.addPage();
-      doc.y = doc.page.margins.top;
-      drawHeader();
-    }
+    let remaining = row.cells;
+    let continuation = false;
+    do {
+      const bottom = doc.page.height - doc.page.margins.bottom;
+      const maxPageHeight = bottom - doc.page.margins.top - headerHeight;
+      const neededHeight = Math.max(24, ...remaining.map((value, i) => cellHeight(value, i) + cellPadding * 2));
+      if (doc.y + neededHeight > bottom && doc.y > doc.page.margins.top + headerHeight) nextPage();
 
-    let x = tableX;
-    const y = doc.y;
-    row.cells.forEach((value, i) => {
-      doc.rect(x, y, colWidths[i], rowHeight).fillAndStroke("#ffffff", "#9ca3af");
-      doc.fillColor(i === 0 ? (row.color ?? "#000000") : "#111827")
-        .font(i === 0 ? "Helvetica-Bold" : "Helvetica")
-        .fontSize(7.5)
-        .text(value, x + cellPadding, y + cellPadding, {
-          width: colWidths[i] - cellPadding * 2,
-          height: rowHeight - cellPadding * 2,
-          lineGap: 1
-        });
-      x += colWidths[i];
-    });
-    doc.y = y + rowHeight;
+      const fragments = remaining.map((value, i) => splitCell(value, i, maxPageHeight - cellPadding * 2));
+      const cells = fragments.map(([value]) => value);
+      remaining = fragments.map(([, rest]) => rest);
+      if (continuation && row.continuationTitle) {
+        if (!cells[0]) cells[0] = row.cells[0];
+        const title = `${row.continuationTitle} (continued)`;
+        if (!cells[1] && cellHeight(title, 1) <= maxPageHeight - cellPadding * 2) cells[1] = title;
+      }
+      const rowHeight = Math.max(24, ...cells.map((value, i) => cellHeight(value, i) + cellPadding * 2));
+      let x = tableX;
+      const y = doc.y;
+      cells.forEach((value, i) => {
+        doc.rect(x, y, colWidths[i], rowHeight).fillAndStroke(row.background ?? "#ffffff", "#9ca3af");
+        doc.fillColor(i === 0 ? (row.color ?? "#000000") : "#111827")
+          .font(i === 0 ? "Helvetica-Bold" : "Helvetica")
+          .fontSize(fontSize)
+          .text(value, x + cellPadding, y + cellPadding, {
+            width: colWidths[i] - cellPadding * 2,
+            height: rowHeight - cellPadding * 2,
+            lineGap: 1
+          });
+        x += colWidths[i];
+      });
+      doc.y = y + rowHeight;
+      if (remaining.some(Boolean)) {
+        continuation = true;
+        nextPage();
+      }
+    } while (remaining.some(Boolean));
   }
 }
 
@@ -256,6 +304,8 @@ async function writePdfReport(root, report, outDir, gate = null) {
       rows: groupFindingsForPdf(root, report.findings).flatMap(({ finding: f, locations, masvs }) =>
         pdfLocationChunks(locations).map((chunk, index) => ({
           color: PDF_SEVERITY_COLORS[f.severity],
+          background: PDF_SEVERITY_BACKGROUNDS[f.severity] ?? PDF_SEVERITY_BACKGROUNDS.UNKNOWN,
+          continuationTitle: f.title,
           cells: [
             f.severity,
             index === 0

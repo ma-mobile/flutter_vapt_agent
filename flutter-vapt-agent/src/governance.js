@@ -990,7 +990,8 @@ async function runCli(argv, deps) {
       project: { type: "string", default: "." },
       out: { type: "string" },
       baseline: { type: "string" },
-      "fail-on-new": { type: "boolean", default: false }
+      "fail-on-new": { type: "boolean", default: false },
+      "no-progress": { type: "boolean", default: false }
     }
   });
   const command = positionals[0] ?? "gate";
@@ -1002,13 +1003,21 @@ async function runCli(argv, deps) {
     throw new Error(`Unknown command '${command}'. Use: gate | scan | baseline`);
   }
 
-  const report = await scanProject(root, deps);
+  const showProgress = command === "scan" && !values["no-progress"];
+  const onProgress = showProgress
+    ? ({ completed, total, stage }) => {
+        console.error(`Scanning: ${Math.floor(completed / total * 100)}% - ${stage}`);
+      }
+    : undefined;
+  const report = await scanProject(root, deps, { onProgress });
   await writeJson(path.join(outDir, "latest.json"), report);
   // Also keep a copy in the project so triage_finding and the MCP tools see the same data.
   await writeJson(path.join(root, REPORT_DEFAULT), report);
 
   if (command === "scan") {
+    if (showProgress) console.error("Generating PDF report...");
     const pdfFile = await writePdfReport(root, report, outDir);
+    if (showProgress) console.error("Reports saved.");
     console.log(JSON.stringify(slim(report), null, 2));
     console.log(`PDF report: ${pdfFile}`);
     return;

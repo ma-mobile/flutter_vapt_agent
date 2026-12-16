@@ -43,7 +43,7 @@ async function runScan(scan) {
   try {
     const root = await validateProject(scan.projectPath);
     scan.projectPath = root;
-    const child = spawn(process.execPath, [path.join(sourceDir, "index.js"), "--cli", "scan", "--project", root], {
+    const child = spawn(process.execPath, [path.join(sourceDir, "index.js"), "--cli", "scan", "--project", root, "--no-progress"], {
       cwd: root,
       windowsHide: true,
       stdio: ["ignore", "ignore", "pipe"]

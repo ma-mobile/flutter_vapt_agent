@@ -1452,12 +1452,17 @@ server.registerTool(
 );
 
 // Runs every registered scanner plus the dependency scan, entirely server-side.
-async function runAllScans(root) {
+async function runAllScans(root, { onProgress } = {}) {
   const results = [];
+  const total = SCANNERS.size + 2;
+  let completed = 0;
+  onProgress?.({ completed, total, stage: "Reading project files" });
   const allExtensions = [...new Set([...SCANNERS.values()].flatMap(s => s.extensions))];
   const { files: allFiles, skippedFiles } = await readProjectFiles(root, allExtensions);
+  onProgress?.({ completed: ++completed, total, stage: "Project files loaded" });
 
   for (const [name, scanner] of SCANNERS) {
+    let failed = false;
     try {
       const files = allFiles.filter(f =>
         scanner.extensions.includes(path.extname(f.file).toLowerCase()));
@@ -1465,15 +1470,21 @@ async function runAllScans(root) {
       report.skippedFiles = skippedFiles;
       results.push(report);
     } catch (error) {
+      failed = true;
       results.push({ scanType: name, status: "FAILED", error: error.message, findings: [] });
     }
+    onProgress?.({ completed: ++completed, total, stage: `${name} ${failed ? "failed" : "completed"}` });
   }
 
+  onProgress?.({ completed, total, stage: "Checking dependencies" });
+  let dependencyFailed = false;
   try {
     results.push(dependencyResultToScan(await runDependencyScan(root)));
   } catch (error) {
+    dependencyFailed = true;
     results.push({ scanType: "scan_dependencies", status: "FAILED", error: error.message, findings: [] });
   }
+  onProgress?.({ completed: ++completed, total, stage: `Dependency scan ${dependencyFailed ? "failed" : "completed"}` });
   return results;
 }
 
