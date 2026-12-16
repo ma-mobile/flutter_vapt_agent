@@ -4,6 +4,8 @@ A Node.js tool for assessing Flutter Android and iOS projects. It scans source a
 
 Checks include secrets, storage, SQL, cryptography, network and WebView configuration, Android and iOS settings, logging, and release hardening. Dart source uses the Dart analyzer AST to recognize string constants passed as `FlutterSecureStorage` key names; those labels are not treated as hardcoded credentials. The root `test` and `integration_test` folders are excluded from source scanning.
 
+Token log findings are excluded when a direct `kDebugMode` branch with a recognized Flutter import guards the log call. Other sensitive logs and conditions the scanner cannot establish as debug-only remain subject to review. Debug logs can still expose credentials; use test accounts and protect the logs.
+
 ## Setup
 
 Install Node.js/npm and Dart SDK 3.9 or newer (included with compatible Flutter SDKs). From this repository's root, install the Node.js dependencies and prepare the Dart AST helper:

@@ -301,6 +301,7 @@ async function annotateDartSourceMetadata(files) {
     file.secureStorageKeyLabelLines =
       fileAnnotations.secureStorageKeyLabelLines ?? [];
     file.sqliteOpenCalls = fileAnnotations.sqliteOpenCalls ?? [];
+    file.debugLogOffsets = fileAnnotations.debugLogOffsets ?? [];
   }
 }
 
@@ -399,7 +400,7 @@ function findingsFromChecks(files, checks, prefix, category, confidence = "MEDIU
   for (const file of files) {
     for (const check of checks) {
       for (const match of file.content.matchAll(check.regex)) {
-        if (check.skipIf?.(match[0])) continue;
+        if (check.skipIf?.(match[0], file, match.index)) continue;
         findings.push(makeFinding({
           id: `${prefix}-${findings.length + 1}`,
           title: check.title,
@@ -919,7 +920,11 @@ registerFileScanTool(
       title: "Potential sensitive information in application logs",
       severity: "HIGH",
       recommendation: "Remove sensitive values from logs and use safe, redacted logging.",
-      masvsCategory: "PRIVACY"
+      masvsCategory: "PRIVACY",
+      skipIf: (match, file, offset) =>
+        file.debugLogOffsets?.includes(offset) &&
+        /\b(?:token|accessToken|refreshToken)\b/i.test(match) &&
+        !/\b(?:password|secret|authorization)\b/i.test(match)
     },
     {
       regex: /\b(?:print|debugPrint|log)\s*\([^)]*(?:response\.data|response\.body|request\.headers)[^)]*\)/gi,

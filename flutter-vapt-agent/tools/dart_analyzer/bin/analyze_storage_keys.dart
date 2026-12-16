@@ -11,6 +11,24 @@ class StorageVisitor extends RecursiveAstVisitor<void> {
       if (directive is! ImportDirective) continue;
       final uri = directive.uri.stringValue ?? '';
       final prefix = directive.prefix?.name;
+      if (prefix == null &&
+          const {
+            'package:flutter/foundation.dart',
+            'package:flutter/material.dart',
+            'package:flutter/widgets.dart',
+            'package:flutter/cupertino.dart'
+          }.contains(uri) &&
+          directive.combinators.every((combinator) {
+            if (combinator is ShowCombinator) {
+              return combinator.shownNames.any((name) => name.name == 'kDebugMode');
+            }
+            if (combinator is HideCombinator) {
+              return combinator.hiddenNames.every((name) => name.name != 'kDebugMode');
+            }
+            return false;
+          })) {
+        hasFlutterDebugModeImport = true;
+      }
       if (isEncryptedSqliteUri(uri)) {
         if (prefix == null) {
           hasUnprefixedEncryptedSqliteImport = true;
@@ -30,11 +48,15 @@ class StorageVisitor extends RecursiveAstVisitor<void> {
   final valueReferences = <String>{};
   final encryptedSqlitePrefixes = <String>{};
   final sqliteOpenCalls = <Map<String, Object>>[];
+  final debugLogOffsets = <int>[];
   bool hasUnprefixedEncryptedSqliteImport = false;
   bool hasUnprefixedSqliteImport = false;
+  bool hasFlutterDebugModeImport = false;
+  bool hasDebugModeDeclaration = false;
 
   @override
   void visitVariableDeclaration(VariableDeclaration node) {
+    if (node.name.lexeme == 'kDebugMode') hasDebugModeDeclaration = true;
     declarations[node.name.lexeme] = node;
     final declarationList = node.parent;
     final declaredType = declarationList is VariableDeclarationList
@@ -49,9 +71,31 @@ class StorageVisitor extends RecursiveAstVisitor<void> {
   }
 
   @override
+  void visitSimpleFormalParameter(SimpleFormalParameter node) {
+    if (node.name?.lexeme == 'kDebugMode') hasDebugModeDeclaration = true;
+    super.visitSimpleFormalParameter(node);
+  }
+
+  @override
+  void visitFunctionDeclaration(FunctionDeclaration node) {
+    if (node.name.lexeme == 'kDebugMode') hasDebugModeDeclaration = true;
+    super.visitFunctionDeclaration(node);
+  }
+
+  @override
+  void visitMethodDeclaration(MethodDeclaration node) {
+    if (node.name.lexeme == 'kDebugMode') hasDebugModeDeclaration = true;
+    super.visitMethodDeclaration(node);
+  }
+
+  @override
   void visitMethodInvocation(MethodInvocation node) {
     final target = node.target;
     final method = node.methodName.name;
+    if (const {'log', 'print', 'debugPrint'}.contains(method) &&
+        _isStrictlyDebugOnly(node)) {
+      debugLogOffsets.add(node.methodName.offset);
+    }
     if (target is SimpleIdentifier &&
         secureStorageVariables.contains(target.name) &&
         const {'write', 'read', 'delete', 'deleteAll', 'containsKey'}.contains(method)) {
@@ -78,6 +122,11 @@ class StorageVisitor extends RecursiveAstVisitor<void> {
   @override
   void visitFunctionExpressionInvocation(FunctionExpressionInvocation node) {
     final function = node.function;
+    if (function is SimpleIdentifier &&
+        const {'log', 'print', 'debugPrint'}.contains(function.name) &&
+        _isStrictlyDebugOnly(node)) {
+      debugLogOffsets.add(function.offset);
+    }
     if (function is SimpleIdentifier && function.name == 'openDatabase') {
       final encrypted = hasUnprefixedEncryptedSqliteImport &&
           !hasUnprefixedSqliteImport &&
@@ -95,6 +144,46 @@ class StorageVisitor extends RecursiveAstVisitor<void> {
     return method == 'openDatabase' &&
         target is SimpleIdentifier &&
         encryptedSqlitePrefixes.contains(target.name);
+  }
+
+  bool _isStrictlyDebugOnly(AstNode node) {
+    AstNode child = node;
+    AstNode? parent = node.parent;
+    while (parent != null) {
+      if (parent is FunctionExpression ||
+          parent is FunctionDeclaration ||
+          parent is MethodDeclaration) {
+        return false;
+      }
+      if (parent is IfStatement) {
+        final debugWhenTrue = _isDebugModeCondition(parent.expression);
+        if (debugWhenTrue != null) {
+          if (identical(parent.thenStatement, child) && debugWhenTrue) {
+            return true;
+          }
+          if (identical(parent.elseStatement, child) && !debugWhenTrue) {
+            return true;
+          }
+        }
+      }
+      child = parent;
+      parent = parent.parent;
+    }
+    return false;
+  }
+
+  bool? _isDebugModeCondition(Expression expression) {
+    if (expression is ParenthesizedExpression) {
+      return _isDebugModeCondition(expression.expression);
+    }
+    if (expression is SimpleIdentifier && expression.name == 'kDebugMode') {
+      return true;
+    }
+    if (expression is PrefixExpression && expression.operator.lexeme == '!') {
+      final inner = _isDebugModeCondition(expression.operand);
+      return inner == null ? null : !inner;
+    }
+    return null;
   }
 
   void _recordSqliteOpen(
@@ -226,6 +315,10 @@ Future<void> main() async {
     output[file] = {
       'secureStorageKeyLabelLines': ignoredLines.toList()..sort(),
       'sqliteOpenCalls': visitor.sqliteOpenCalls,
+      'debugLogOffsets': visitor.hasFlutterDebugModeImport &&
+              !visitor.hasDebugModeDeclaration
+          ? visitor.debugLogOffsets
+          : <int>[],
     };
   }
 
