@@ -152,7 +152,7 @@ function blank(text) {
   return text.replace(/[^\r\n]/g, " ");
 }
 
-function stripCStyleComments(src) {
+function stripCStyleComments(src, maskStrings = false) {
   let out = "";
   let i = 0;
   const n = src.length;
@@ -186,7 +186,7 @@ function stripCStyleComments(src) {
         if (!triple && src[j] === "\n") break; // unterminated single-line string
         j++;
       }
-      out += src.slice(i, j);
+      out += maskStrings ? blank(src.slice(i, j)) : src.slice(i, j);
       i = j;
     } else {
       out += ch;
@@ -302,6 +302,7 @@ async function annotateDartSourceMetadata(files) {
       fileAnnotations.secureStorageKeyLabelLines ?? [];
     file.sqliteOpenCalls = fileAnnotations.sqliteOpenCalls ?? [];
     file.debugLogOffsets = fileAnnotations.debugLogOffsets ?? [];
+    file.deviceIntegrityChecks = fileAnnotations.deviceIntegrityChecks ?? [];
   }
 }
 
@@ -1153,37 +1154,101 @@ registerFileScanTool(
 );
 
 // TOOL 17: DEVICE INTEGRITY
+function nativeIntegrityChecks(file, platform) {
+  const isAndroid = platform === "android" && /^android\/.*\.(?:kt|java)$/i.test(file.file);
+  const isIos = platform === "ios" && /^ios\/.*\.swift$/i.test(file.file);
+  if (!isAndroid && !isIos) return [];
+  const source = stripCStyleComments(file.raw ?? file.content, true);
+  const checks = [];
+  const addMatches = regex => {
+    for (const match of source.matchAll(regex)) {
+      checks.push({ file: file.file, line: getLineNumber(source, match.index) });
+    }
+  };
+  if (isIos) {
+    addMatches(/\bIOSSecuritySuite\s*\.\s*amIJailbroken\s*\(/g);
+  } else {
+    addMatches(/\bRootBeer\s*\([^)]*\)\s*\.\s*isRooted\s*\(/g);
+    const declarations = /\b(?:val|var|(?:final\s+)?RootBeer)\s+([A-Za-z_$][\w$]*)\s*(?::\s*RootBeer)?\s*=\s*(?:new\s+)?RootBeer\s*\(/g;
+    for (const declaration of source.matchAll(declarations)) {
+      const name = declaration[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      addMatches(new RegExp(`\\b${name}\\s*\\.\\s*isRooted\\s*\\(`, "g"));
+    }
+  }
+  return checks;
+}
+
 registerFileScanTool(
   "scan_device_integrity",
   "Inspect for root, jailbreak, debugger and emulator detection implementation patterns.",
-  [".dart", ".yaml", ".yml", ".kt", ".java", ".swift"],
-  files => findingsFromChecks(files, [
-    {
-      regex: /\b(?:jailbreak|isJailbroken|JailbreakDetection)\b/gi,
-      title: "Potential jailbreak detection implementation",
-      severity: "LOW",
-      recommendation: "Verify jailbreak detection and assess bypass resistance."
-    },
-    {
-      regex: /\b(?:isRooted|rootBeer|RootDetection|checkForRoot)\b/gi,
-      title: "Potential root detection implementation",
-      severity: "LOW",
-      recommendation: "Verify root detection and assess bypass resistance."
-    },
-    {
-      regex: /\b(?:isPhysicalDevice|isEmulator|EmulatorDetector)\b/gi,
-      title: "Potential emulator detection implementation",
-      severity: "LOW",
-      recommendation: "Review emulator detection requirements and limitations."
-    },
-    {
-      regex: /\b(?:isDebuggerAttached|isDebuggerConnected|ptrace)\b/gi,
-      title: "Potential debugger detection implementation",
-      severity: "LOW",
-      recommendation: "Review debugger detection and runtime tampering protections."
+  [".dart", ".yaml", ".yml", ".kt", ".java", ".swift", ".gradle", ".kts", ".xml", ".plist", ".pbxproj"],
+  files => {
+    const findings = findingsFromChecks(files, [
+      {
+        regex: /\b(?:isPhysicalDevice|isEmulator|EmulatorDetector)\b/gi,
+        title: "Potential emulator detection implementation",
+        severity: "LOW",
+        recommendation: "Review emulator detection requirements and limitations."
+      },
+      {
+        regex: /\b(?:isDebuggerAttached|isDebuggerConnected|ptrace)\b/gi,
+        title: "Potential debugger detection implementation",
+        severity: "LOW",
+        recommendation: "Review debugger detection and runtime tampering protections."
+      }
+    ], "DEVICE", "RESILIENCE", "LOW");
+
+    if (files.some(f => f.file === "pubspec.yaml")) {
+      const platforms = [
+        { name: "android", label: "Android root", marker: /^android\/.*(?:AndroidManifest\.xml|build\.gradle(?:\.kts)?)$/i },
+        { name: "ios", label: "iOS jailbreak", marker: /^ios\/.*(?:Info\.plist|project\.pbxproj)$/i }
+      ];
+      for (const platform of platforms) {
+        if (!files.some(file => platform.marker.test(file.file))) continue;
+        const checks = files.flatMap(file => [
+          ...nativeIntegrityChecks(file, platform.name),
+          ...(file.deviceIntegrityChecks ?? [])
+            .filter(check => !check.debugOnly && check.platforms.includes(platform.name) &&
+              (!file.file.startsWith("android/") || platform.name === "android") &&
+              (!file.file.startsWith("ios/") || platform.name === "ios"))
+            .map(check => ({ file: file.file, line: check.line }))
+        ]);
+        if (checks.length) {
+          for (const check of checks) {
+            findings.push(makeFinding({
+              id: `DEVICE-${findings.length + 1}`,
+              title: `Potential ${platform.label} detection implementation`,
+              severity: "LOW",
+              file: check.file,
+              line: check.line,
+              recommendation: "Verify the check runs in release builds and assess bypass resistance on a real device.",
+              confidence: "LOW",
+              masvsCategory: "RESILIENCE"
+            }));
+          }
+        } else {
+          findings.push(makeFinding({
+            id: `DEVICE-${findings.length + 1}`,
+            title: `${platform.label} detection not identified`,
+            severity: "MEDIUM",
+            file: "pubspec.yaml",
+            line: null,
+            evidence: "No supported detection API usage was identified for this platform.",
+            recommendation: "Review root and jailbreak protections for this platform's risk profile, including any custom or native implementation.",
+            confidence: "LOW",
+            masvsCategory: "RESILIENCE",
+            matchKey: shortHash(`${platform.name}-root-jailbreak-review`)
+          }));
+        }
+      }
     }
-  ], "DEVICE", "RESILIENCE", "LOW"),
-  ["Detection patterns do not prove functionality or bypass resistance; package maintenance must be reviewed separately."]
+    return findings;
+  },
+  [
+    "Detection patterns do not prove functionality or bypass resistance; package maintenance must be reviewed separately.",
+    "Detection indicators cover selected Dart package APIs and native RootBeer/IOSSecuritySuite calls only; custom, indirect and other implementations may be missed.",
+    "Platform guards are recognized only for direct Platform.isAndroid and Platform.isIOS conditions; static analysis cannot prove runtime reachability."
+  ]
 );
 
 // TOOL 18: LOCAL DATABASE

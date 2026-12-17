@@ -277,6 +277,130 @@ class StorageVisitor extends RecursiveAstVisitor<void> {
 
 }
 
+class DeviceIntegrityVisitor extends RecursiveAstVisitor<void> {
+  DeviceIntegrityVisitor(this.unit, this.storage);
+
+  final CompilationUnit unit;
+  final StorageVisitor storage;
+  final checks = <Map<String, Object>>[];
+
+  static const apis = <String, Map<String, Set<String>>>{
+    'safe_device': {
+      'SafeDevice.isJailBroken': {'android', 'ios'},
+      'SafeDevice.isJailBrokenCustom': {'ios'},
+      'SafeDevice.jailbreakDetails': {'ios'},
+      'SafeDevice.rootDetectionDetails': {'android'},
+      'SafeDevice.isSafeDevice': {'android', 'ios'},
+    },
+    'flutter_jailbreak_detection': {
+      'FlutterJailbreakDetection.jailbroken': {'android', 'ios'},
+    },
+    'jailbreak_root_detection': {
+      'JailbreakRootDetection.instance.isJailBroken': {'android', 'ios'},
+      'JailbreakRootDetection.instance.isNotTrust': {'android', 'ios'},
+      'JailbreakRootDetection.instance.checkForIssues': {'android', 'ios'},
+    },
+    'trust_fall': {
+      'TrustFall.isJailBroken': {'android', 'ios'},
+      'TrustFall.isTrustFall': {'android', 'ios'},
+    },
+    'root_checker_plus': {
+      'RootCheckerPlus.isRootChecker': {'android'},
+      'RootCheckerPlus.isJailbreak': {'ios'},
+    },
+  };
+
+  void record(AstNode node, String expression, {bool invocation = false}) {
+    for (final directive in unit.directives.whereType<ImportDirective>()) {
+      final uri = directive.uri.stringValue ?? '';
+      for (final package in apis.keys) {
+        if (!uri.startsWith('package:$package/')) continue;
+        final prefix = directive.prefix?.name;
+        for (final entry in apis[package]!.entries) {
+          final expected = prefix == null ? entry.key : '$prefix.${entry.key}';
+          if (expression != expected) continue;
+          if (invocation != (package == 'root_checker_plus')) continue;
+          final platforms = entry.value.intersection(_platforms(node));
+          if (platforms.isEmpty) continue;
+          checks.add({
+            'line': unit.lineInfo.getLocation(node.offset).lineNumber,
+            'platforms': platforms.toList(),
+            'debugOnly': storage.hasFlutterDebugModeImport &&
+                !storage.hasDebugModeDeclaration &&
+                storage._isStrictlyDebugOnly(node),
+          });
+        }
+      }
+    }
+  }
+
+  Set<String> _platforms(AstNode node) {
+    final platforms = <String>{'android', 'ios'};
+    AstNode child = node;
+    AstNode? parent = node.parent;
+    while (parent != null) {
+      Expression? condition;
+      bool? positive;
+      if (parent is IfStatement) {
+        condition = parent.expression;
+        if (identical(parent.thenStatement, child)) positive = true;
+        if (identical(parent.elseStatement, child)) positive = false;
+      } else if (parent is ConditionalExpression) {
+        condition = parent.condition;
+        if (identical(parent.thenExpression, child)) positive = true;
+        if (identical(parent.elseExpression, child)) positive = false;
+      }
+      if (condition != null && positive != null) {
+        final conditionPlatform = _platformCondition(condition);
+        if (conditionPlatform != null) {
+          final selected = conditionPlatform.$2 == positive
+              ? conditionPlatform.$1
+              : conditionPlatform.$1 == 'android' ? 'ios' : 'android';
+          platforms.retainAll({selected});
+        }
+      }
+      child = parent;
+      parent = parent.parent;
+    }
+    return platforms;
+  }
+
+  (String, bool)? _platformCondition(Expression expression) {
+    if (expression is ParenthesizedExpression) {
+      return _platformCondition(expression.expression);
+    }
+    if (expression is PrefixExpression && expression.operator.lexeme == '!') {
+      final result = _platformCondition(expression.operand);
+      return result == null ? null : (result.$1, !result.$2);
+    }
+    final source = expression.toSource();
+    if (source == 'Platform.isAndroid') return ('android', true);
+    if (source == 'Platform.isIOS') return ('ios', true);
+    return null;
+  }
+
+  @override
+  void visitPrefixedIdentifier(PrefixedIdentifier node) {
+    record(node, node.toSource());
+    super.visitPrefixedIdentifier(node);
+  }
+
+  @override
+  void visitPropertyAccess(PropertyAccess node) {
+    record(node, node.toSource());
+    super.visitPropertyAccess(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    if (node.target != null) {
+      record(node, '${node.target!.toSource()}.${node.methodName.name}',
+          invocation: true);
+    }
+    super.visitMethodInvocation(node);
+  }
+}
+
 bool isEncryptedSqliteUri(String uri) =>
     RegExp(r'^package:(?:sqflite_sqlcipher|sqflite_cipher|sqflite_cypher)/')
         .hasMatch(uri);
@@ -303,6 +427,8 @@ Future<void> main() async {
     final unit = parseString(content: source, path: file, throwIfDiagnostics: false).unit;
     final visitor = StorageVisitor(unit);
     unit.accept(visitor);
+    final deviceVisitor = DeviceIntegrityVisitor(unit, visitor);
+    unit.accept(deviceVisitor);
 
     final ignoredLines = <int>{};
     for (final name in visitor.keyReferences.difference(visitor.valueReferences)) {
@@ -315,6 +441,7 @@ Future<void> main() async {
     output[file] = {
       'secureStorageKeyLabelLines': ignoredLines.toList()..sort(),
       'sqliteOpenCalls': visitor.sqliteOpenCalls,
+      'deviceIntegrityChecks': deviceVisitor.checks,
       'debugLogOffsets': visitor.hasFlutterDebugModeImport &&
               !visitor.hasDebugModeDeclaration
           ? visitor.debugLogOffsets

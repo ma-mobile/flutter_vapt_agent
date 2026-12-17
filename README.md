@@ -6,6 +6,8 @@ Checks include secrets, storage, SQL, cryptography, network and WebView configur
 
 Token log findings are excluded when a direct `kDebugMode` branch with a recognized Flutter import guards the log call. Other sensitive logs and conditions the scanner cannot establish as debug-only remain subject to review. Debug logs can still expose credentials; use test accounts and protect the logs.
 
+Root/jailbreak review is reported separately for Android and iOS when platform project files are present. It recognizes selected Dart package APIs and native RootBeer/IOSSecuritySuite calls, not imports alone. Custom, indirect, or unsupported checks may be missed; detected calls do not prove that protection runs or cannot be bypassed.
+
 ## Setup
 
 Install Node.js/npm and Dart SDK 3.9 or newer (included with compatible Flutter SDKs). From this repository's root, install the Node.js dependencies and prepare the Dart AST helper:
